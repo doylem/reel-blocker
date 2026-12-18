@@ -113,7 +113,10 @@ class FeedModalOverlay(private val service: AccessibilityService) {
         val v = view ?: return
         view = null
         try {
-            windowManager.removeView(v)
+            // Immediate: plain removeView() queues the teardown on the main
+            // thread, behind any accessibility work, which made OK feel slow
+            // (~0.9 s measured on device).
+            windowManager.removeViewImmediate(v)
         } catch (_: IllegalArgumentException) {
             // already detached
         }

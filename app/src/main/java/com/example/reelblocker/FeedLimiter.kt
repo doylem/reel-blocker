@@ -10,7 +10,7 @@ package com.example.reelblocker
  * scrolled, in screen lengths.
  *
  * Ladder (resets at local midnight):
- *   stage 0: 5 screens, stage 1: 4, stage 2: 3 — going past shows the soft
+ *   stage 0: 2.5 screens, stage 1: 2, stage 2: 1.5 — going past shows the soft
  *   modal, whose OK advances the stage. Stage 3: 0 screens, any home-feed
  *   scroll shows the final modal; stage stays at 3 until the date rolls over.
  */
@@ -49,7 +49,7 @@ class FeedLimiter(
 
     sealed class Decision {
         object None : Decision()
-        data class Progress(val screens: Double, val allowance: Int) : Decision()
+        data class Progress(val screens: Double, val allowance: Double) : Decision()
         data class Show(val modal: Modal) : Decision()
     }
 
@@ -57,9 +57,11 @@ class FeedLimiter(
 
     companion object {
         const val FINAL_STAGE = 3
-        private val ALLOWANCES = intArrayOf(5, 4, 3, 0)
+        // Screen lengths per stage. Halved from 5/4/3 after on-device testing:
+        // 5 screens still felt like plenty of scrolling.
+        private val ALLOWANCES = doubleArrayOf(2.5, 2.0, 1.5, 0.0)
 
-        fun allowanceFor(stage: Int): Int = ALLOWANCES[stage.coerceIn(0, FINAL_STAGE)]
+        fun allowanceFor(stage: Int): Double = ALLOWANCES[stage.coerceIn(0, FINAL_STAGE)]
 
         /** Sentinel date used by the debug "roll over" action. */
         const val STALE_DATE = "1970-01-01"
@@ -114,7 +116,8 @@ class FeedLimiter(
 
         if (!track(sample)) return Decision.None
         val allowance = allowanceFor(stage)
-        if (maxProgress > allowance) return show(Modal.SOFT)
+        // Small tolerance: summing many pixel fractions drifts by ~1e-15.
+        if (maxProgress > allowance + 1e-9) return show(Modal.SOFT)
         return Decision.Progress(maxProgress, allowance)
     }
 

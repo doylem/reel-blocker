@@ -11,8 +11,10 @@
 
 </div>
 
-Feed, Stories, DMs, and posting all work exactly as normal. The moment the
-Reels player opens, you're bounced straight back to your Home tab. No
+Feed, Stories, DMs, and posting all work exactly as normal. You can watch
+one reel (say, one a friend sent you), but the moment you swipe on to a
+second, you're bounced out: back to the chat if you opened it from DMs,
+otherwise to your Home tab. No
 subscription, no account, no ads, no analytics, and no network permission —
 the app doesn't even request internet access.
 
@@ -33,7 +35,10 @@ immersive Reels player (the text a screen reader would announce), e.g.:
 Reel by someuser. Double tap to play or pause.
 ```
 
-The moment that label appears, the service taps your Home tab for you. It
+One reel is allowed. When a second one appears (a different label, or the
+player scrolls to another reel), the service taps your Home tab for you, or
+presses Back if there's no tab bar on screen. Leaving the player resets the
+allowance. It
 deliberately does *not* match the wording Instagram uses for an inline
 "Suggested Reel" card in your normal Home feed (`"Suggested Reel by
 someuser, 41 comments, ..."`). Those are covered by the Home feed scroll limit
@@ -46,9 +51,9 @@ measured in screen lengths, that shrinks each time you use it up:
 
 | Stage | Home feed scroll allowed | When exceeded |
 |-------|-------------------------|---------------|
-| 0 | 5 screens | "Hey, let's get back to what matters." OK scrolls Home back to the top and refreshes |
-| 1 | 4 screens | Same |
-| 2 | 3 screens | Same |
+| 0 | 2.5 screens | "Hey, let's get back to what matters." OK scrolls Home back to the top and refreshes |
+| 1 | 2 screens | Same |
+| 2 | 1.5 screens | Same |
 | 3 | none (any Home feed scroll) | Final modal. OK closes Instagram |
 
 - It only measures how far down the feed you've got. It doesn't look at

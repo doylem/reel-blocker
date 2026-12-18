@@ -44,6 +44,7 @@ class ReelBlockerService : AccessibilityService() {
         // Minimum gap between full-tree Reels scans (what notificationTimeout
         // used to provide before it was set to 0 for accurate scroll deltas).
         private const val SCAN_INTERVAL_MS = 100L
+        private const val BACK_RECHECK_MS = 250L
 
         // Confirmed via a real adb logcat capture: Instagram does NOT expose
         // viewIdResourceName to the accessibility tree at all (every node came
@@ -86,6 +87,7 @@ class ReelBlockerService : AccessibilityService() {
     private var lastScanTime = 0L
     private var scanPending = false
     private var reelsPlayerVisible = false
+    private val reelAllowance = ReelAllowance(allowedReels = 1)
     private var onHomeFeed = false
 
     // --- Auto link-field cleaner (unrelated to Reels detection above) ---
@@ -146,6 +148,10 @@ class ReelBlockerService : AccessibilityService() {
             Log.d(FEED_TAG, "new day — stage reset to 0")
         }
 
+        // Nothing to do under a modal, and skipping the tree walks keeps the
+        // main thread free so the OK button responds instantly.
+        if (modal.isShowing) return
+
         // notificationTimeout is 0 so every scroll event (and its scrollDeltaY)
         // arrives; otherwise the system drops intermediate events and the feed
         // distance undercounts. The full-tree Reels scan is rate-limited here
@@ -163,14 +169,44 @@ class ReelBlockerService : AccessibilityService() {
             }, SCAN_INTERVAL_MS - sinceScan)
         }
 
-        if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && !reelsPlayerVisible) {
+        if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             val root = findInstagramRoot() ?: return
             try {
-                onFeedEvent(event, root)
+                if (reelsPlayerVisible) onPlayerScrolled(event, root) else onFeedEvent(event, root)
             } finally {
                 root.recycle()
             }
         }
+    }
+
+    /** A scroll while the Reels player is up: swiping to the next reel moves the pager. */
+    private fun onPlayerScrolled(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
+        val source = event.source ?: return
+        val listBounds = Rect()
+        try {
+            source.getBoundsInScreen(listBounds)
+        } finally {
+            source.recycle()
+        }
+        val windowBounds = Rect().also { root.getBoundsInScreen(it) }
+        val deltaY = if (Build.VERSION.SDK_INT >= 28) event.scrollDeltaY else 0
+        Log.d(
+            TAG,
+            "player scroll dy=$deltaY from=${event.fromIndex} to=${event.toIndex} " +
+                "list=${listBounds.height()} window=${windowBounds.height()}"
+        )
+        if (reelAllowance.onPlayerScrolled(deltaY, listBounds.height(), windowBounds.height())) {
+            bounceOutOfReels(root, "pager moved to another reel")
+        }
+    }
+
+    /** Leave the Reels player, rate-limited so a slow transition isn't hit twice. */
+    private fun bounceOutOfReels(root: AccessibilityNodeInfo, why: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastActionTime < COOLDOWN_MS) return
+        lastActionTime = now
+        Log.d(TAG, "Second reel ($why) — bouncing out")
+        goHomeOrBack(root)
     }
 
     /** Full-tree pass: optional debug dump, then the Reels tab redirect. */
@@ -188,15 +224,16 @@ class ReelBlockerService : AccessibilityService() {
                 }
             }
 
-            reelsPlayerVisible = containsReelsNode(root)
-            if (reelsPlayerVisible) {
-                val now = System.currentTimeMillis()
-                if (now - lastActionTime >= COOLDOWN_MS) {
-                    Log.d(TAG, "Reels player detected — redirecting to Home")
-                    lastActionTime = now
-                    goHomeOrBack(root)
-                }
+            val keys = HashSet<String>()
+            collectReelPlayerKeys(root, keys)
+            reelsPlayerVisible = keys.isNotEmpty()
+
+            val seenBefore = reelAllowance.reelsSeen
+            val bounce = reelAllowance.onScan(keys, System.currentTimeMillis())
+            if (reelAllowance.reelsSeen != seenBefore && reelAllowance.reelsSeen > 0) {
+                Log.d(TAG, "Reels player: ${reelAllowance.reelsSeen} reel(s) seen, latest=$keys")
             }
+            if (bounce) bounceOutOfReels(root, "new label on screen")
         } finally {
             root.recycle()
         }
@@ -271,7 +308,7 @@ class ReelBlockerService : AccessibilityService() {
             is FeedLimiter.Decision.None -> Unit
             is FeedLimiter.Decision.Progress -> Log.d(
                 FEED_TAG,
-                "scrolled %.1f/%d screens (stage %d)".format(
+                "scrolled %.1f/%.1f screens (stage %d)".format(
                     decision.screens, decision.allowance, limiter.stage
                 )
             )
@@ -292,7 +329,8 @@ class ReelBlockerService : AccessibilityService() {
             FeedLimiter.Modal.SOFT -> {
                 Log.d(FEED_TAG, "OK (soft): double-tapping Home, stage now ${limiter.stage}")
                 feedPausedUntil = System.currentTimeMillis() + AFTER_OK_GRACE_MS
-                tapHomeTab()
+                // Posted, so the overlay is gone before the (slower) tree walk.
+                handler.post { tapHomeTab() }
                 handler.postDelayed({ tapHomeTab() }, HOME_DOUBLE_TAP_GAP_MS)
             }
             FeedLimiter.Modal.FINAL -> {
@@ -429,9 +467,16 @@ class ReelBlockerService : AccessibilityService() {
         }
     }
 
-    /** Recursively scans the node tree for the immersive Reels player's a11y label. */
-    private fun containsReelsNode(node: AccessibilityNodeInfo, depth: Int = 0): Boolean {
-        if (depth > 50) return false // guard against pathologically deep trees
+    /**
+     * Collects the a11y labels of every immersive Reels player node that is
+     * visible to the user. More than one shows up mid-swipe between reels.
+     */
+    private fun collectReelPlayerKeys(
+        node: AccessibilityNodeInfo,
+        out: MutableSet<String>,
+        depth: Int = 0,
+    ) {
+        if (depth > 50) return // guard against pathologically deep trees
 
         node.contentDescription?.toString()?.let { desc ->
             if (desc.contains("reel", ignoreCase = true)) {
@@ -445,33 +490,53 @@ class ReelBlockerService : AccessibilityService() {
             // accessibility tree even after switching back to Home (it's just off-screen),
             // so without the visibility check we'd detect it forever and loop back to
             // Home on every cycle instead of just once.
-            if (ReelMatcher.isReelPlayerDescription(desc) && node.isVisibleToUser) return true
+            if (ReelMatcher.isReelPlayerDescription(desc) && node.isVisibleToUser) out.add(desc)
         }
 
         // Kept as a harmless fallback in case a future Instagram build
         // re-exposes resource IDs to the accessibility tree.
         node.viewIdResourceName?.let { id ->
-            if (ReelMatcher.isReelViewId(id)) return true
+            if (ReelMatcher.isReelViewId(id) && node.isVisibleToUser) out.add("id:$id")
         }
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val hit = containsReelsNode(child, depth + 1)
+            collectReelPlayerKeys(child, out, depth + 1)
             child.recycle()
-            if (hit) return true
         }
-        return false
     }
 
-    /** Prefer tapping the Home tab (keeps Instagram open); fall back to system back. */
+    /**
+     * Prefer tapping the Home tab (keeps Instagram open) when the bottom nav is
+     * on screen, e.g. on the Reels tab. Otherwise (a reel opened full screen
+     * from DMs) use system Back, which returns to the chat it came from.
+     */
     private fun goHomeOrBack(root: AccessibilityNodeInfo) {
         val homeNode = findHomeTabNode(root)
-        if (homeNode != null) {
+        if (homeNode != null && homeNode.isVisibleToUser) {
             homeNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             homeNode.recycle()
-        } else {
-            performGlobalAction(GLOBAL_ACTION_BACK)
+            return
         }
+        homeNode?.recycle()
+        // Back is only safe while the player is really still up: if it has
+        // already closed (or you pressed Back yourself at the same moment), a
+        // second Back from Instagram's Home feed exits the app. That happened
+        // in on-device testing, so re-check on a fresh tree first.
+        handler.postDelayed({
+            val fresh = findInstagramRoot() ?: return@postDelayed
+            try {
+                val keys = HashSet<String>()
+                collectReelPlayerKeys(fresh, keys)
+                if (keys.isNotEmpty()) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                } else {
+                    Log.d(TAG, "Player already gone — skipping Back")
+                }
+            } finally {
+                fresh.recycle()
+            }
+        }, BACK_RECHECK_MS)
     }
 
     private fun findHomeTabNode(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {

@@ -4,9 +4,12 @@
 
 A tiny Android app that blocks Instagram Reels while leaving feed/DMs
 usable. It's an `AccessibilityService`, scoped to `com.instagram.android`
-only, that watches Instagram's on-screen accessibility tree and, when it
-detects the immersive Reels player, taps the phone back to Instagram's Home
-tab (falling back to the system Back action if it can't find the Home tab).
+only, that watches Instagram's on-screen accessibility tree. In the
+immersive Reels player it allows **one reel** (e.g. one a friend sent), and
+the moment you move on to a second it bounces you out: it taps Instagram's
+Home tab if the bottom nav is on screen, otherwise it uses system Back
+(which returns a reel opened from DMs to the chat). It also limits Home feed
+scrolling (see below).
 
 It's built to require zero local Android tooling: all builds run on GitHub
 Actions, and the only local tools needed are `git` and `adb`. See
@@ -42,7 +45,7 @@ in the tree even while you're on Home — it's just positioned off-screen, not
 destroyed. A pure tree-wide description match will keep finding that stale
 node forever and loop the redirect on every polling cycle (this was observed
 live: the app snapped back to Home once, then kept re-triggering every
-~1.2–2s indefinitely). The fix, in `ReelBlockerService.containsReelsNode()`,
+~1.2–2s indefinitely). The fix, in `ReelBlockerService.collectReelPlayerKeys()`,
 is to additionally require `node.isVisibleToUser` before treating a match as
 real. Any future detection logic must preserve this visibility gate.
 
@@ -54,12 +57,14 @@ real. Any future detection logic must preserve this visibility gate.
   label. Deliberately framework-free so it's unit-testable on the JVM without
   an emulator or Robolectric.
 - `ReelBlockerService.kt` — the `AccessibilityService`. Walks the
-  accessibility tree (`containsReelsNode`, `findHomeTabNode`), calls into
+  accessibility tree (`collectReelPlayerKeys`, `findHomeTabNode`), calls into
   `ReelMatcher` for the actual string matching, and performs the redirect
   (`goHomeOrBack`). Also has an optional full-tree logging mode
   (`DEBUG_DUMP`) and a permanent low-cost "near-miss" log line (any node
   whose description merely contains "reel", cheap since it's a simple
   substring check) for diagnosing future Instagram wording changes.
+- `ReelAllowance.kt` — pure "one reel at a time" logic for the immersive
+  player (see "One reel at a time").
 - `FeedLimiter.kt` — pure (framework-free) ladder logic for the Home feed
   scroll limit: per-session distance tracking, stage advance, midnight
   reset, "never stack modals". Persistence and "today" are injected (`Store`,
@@ -75,14 +80,39 @@ real. Any future detection logic must preserve this visibility gate.
   `android:packageNames="com.instagram.android"` is what scopes the service
   to Instagram only. `android:canRetrieveWindowContent="true"` is required
   for tree inspection.
-- `app/src/test/.../ReelMatcherTest.kt` / `FeedLimiterTest.kt` — JUnit unit
-  tests for `ReelMatcher` and `FeedLimiter`.
+- `app/src/test/.../ReelMatcherTest.kt` / `FeedLimiterTest.kt` /
+  `ReelAllowanceTest.kt` — JUnit unit tests for the three pure classes.
   Runs in CI via `gradle testDebugUnitTest` before every build.
+
+### One reel at a time
+
+`ReelAllowance.kt` (pure, JVM-tested) decides when to bounce out of the
+immersive player. One reel is allowed per visit to the player; a second
+one bounces you out. A "second reel" is either of:
+
+- **a new player label:** `collectReelPlayerKeys` returns the labels of every
+  *visible* player node. Mid-swipe, both reels are partly visible, so the
+  second label shows up straight away. Blind spot: two reels in a row by the
+  same account have the same label.
+- **the pager moving:** a `TYPE_VIEW_SCROLLED` while the player is up, from a
+  list at least 85% of the window height (`ReelAllowance.isReelPager`, which
+  keeps out comment sheets), whose net `scrollDeltaY` passes half the list
+  height. A small drag that snaps back doesn't count.
+
+The allowance resets once the player has been *observed* gone (a scan
+finds no visible player node) for 1.5 s. That covers both leaving on your
+own and being bounced out. A long quiet spell with the player still up
+never resets it, and a brief flicker doesn't either. The bounce is sticky
+until then, so if it doesn't take, it retries (after `COOLDOWN_MS`) rather
+than treating the reel left on screen as a fresh first one.
+
+Logs (tag `ReelBlocker`): `Reels player: N reel(s) seen`, `player scroll
+dy=…`, `Second reel (…) — bouncing out`.
 
 ### Home feed scroll limit
 
 Scrolling the Home feed has a daily allowance, in screen lengths, that
-shrinks: 5, then 4, then 3, and after that any Home feed scroll shows a final
+shrinks: 2.5, then 2, then 1.5 screens, and after that any Home feed scroll shows a final
 modal whose OK sends you to the Android home screen. The stage resets at
 local midnight. Feed content is deliberately not inspected: no reel
 detection, no per-item keys. See README for the user-facing description.
@@ -156,9 +186,9 @@ detection, no per-item keys. See README for the user-facing description.
 
 ## Testing
 
-Unit tests cover `ReelMatcher` (string matching) and `FeedLimiter` (the
-ladder and scroll-distance tracking). The
-accessibility-tree-walking code in `ReelBlockerService` (`containsReelsNode`,
+Unit tests cover `ReelMatcher` (string matching), `FeedLimiter` (the ladder
+and scroll-distance tracking) and `ReelAllowance` (one reel at a time). The
+accessibility-tree-walking code in `ReelBlockerService` (`collectReelPlayerKeys`,
 `findHomeTabNode`, `dumpTree`) depends on `android.view.accessibility.*`
 framework types and is not unit tested; it's exercised by manual on-device
 testing instead (see README's troubleshooting section for the `DEBUG_DUMP`/
@@ -171,7 +201,7 @@ than growing untested logic inside the tree walk.
 - **Block other Instagram surfaces** (e.g. the Explore grid): capture its
   accessibility label via `DEBUG_DUMP`, add a matcher function to
   `ReelMatcher`, cover it with a test, then call it from
-  `containsReelsNode()`.
+  `collectReelPlayerKeys()`.
 - **Block Reels-equivalent content in other apps** (Facebook, YouTube
   Shorts): add the target package to
   `accessibility_service_config.xml`'s `android:packageNames` (colon-
