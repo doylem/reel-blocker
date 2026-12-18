@@ -99,6 +99,14 @@ class ReelAllowanceTest {
     }
 
     @Test
+    fun `a reel counts once it fills 40 percent of the screen`() {
+        assertTrue(ReelAllowance.fillsEnoughOfScreen(1978, 2340)) // whole reel
+        assertTrue(ReelAllowance.fillsEnoughOfScreen(989, 2340)) // halfway through a swipe
+        assertFalse(ReelAllowance.fillsEnoughOfScreen(400, 2340)) // edge shown by a nudge
+        assertFalse(ReelAllowance.fillsEnoughOfScreen(100, 0))
+    }
+
+    @Test
     fun `reel pager must be nearly full screen`() {
         assertTrue(ReelAllowance.isReelPager(2340, 2340))
         assertTrue(ReelAllowance.isReelPager(2100, 2340))

@@ -225,7 +225,7 @@ class ReelBlockerService : AccessibilityService() {
             }
 
             val keys = HashSet<String>()
-            collectReelPlayerKeys(root, keys)
+            collectReelPlayerKeys(root, keys, windowHeight(root))
             reelsPlayerVisible = keys.isNotEmpty()
 
             val seenBefore = reelAllowance.reelsSeen
@@ -466,13 +466,20 @@ class ReelBlockerService : AccessibilityService() {
         }
     }
 
+    private fun windowHeight(root: AccessibilityNodeInfo): Int =
+        Rect().also { root.getBoundsInScreen(it) }.height()
+
     /**
      * Collects the a11y labels of every immersive Reels player node that is
-     * visible to the user. More than one shows up mid-swipe between reels.
+     * visible to the user and fills enough of the screen to count as being
+     * watched ([ReelAllowance.fillsEnoughOfScreen]). Mid-swipe, both reels pass
+     * that bar around the halfway point; a small nudge that shows the next
+     * reel's edge doesn't (that bounced you out in on-device testing).
      */
     private fun collectReelPlayerKeys(
         node: AccessibilityNodeInfo,
         out: MutableSet<String>,
+        windowHeightPx: Int,
         depth: Int = 0,
     ) {
         if (depth > 50) return // guard against pathologically deep trees
@@ -489,7 +496,10 @@ class ReelBlockerService : AccessibilityService() {
             // accessibility tree even after switching back to Home (it's just off-screen),
             // so without the visibility check we'd detect it forever and loop back to
             // Home on every cycle instead of just once.
-            if (ReelMatcher.isReelPlayerDescription(desc) && node.isVisibleToUser) out.add(desc)
+            if (ReelMatcher.isReelPlayerDescription(desc) && node.isVisibleToUser) {
+                val r = Rect().also { node.getBoundsInScreen(it) }
+                if (ReelAllowance.fillsEnoughOfScreen(r.height(), windowHeightPx)) out.add(desc)
+            }
         }
 
         // Kept as a harmless fallback in case a future Instagram build
@@ -500,7 +510,7 @@ class ReelBlockerService : AccessibilityService() {
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            collectReelPlayerKeys(child, out, depth + 1)
+            collectReelPlayerKeys(child, out, windowHeightPx, depth + 1)
             child.recycle()
         }
     }
@@ -526,7 +536,7 @@ class ReelBlockerService : AccessibilityService() {
             val fresh = findInstagramRoot() ?: return@postDelayed
             try {
                 val keys = HashSet<String>()
-                collectReelPlayerKeys(fresh, keys)
+                collectReelPlayerKeys(fresh, keys, windowHeight(fresh))
                 if (keys.isNotEmpty()) {
                     performGlobalAction(GLOBAL_ACTION_BACK)
                 } else {

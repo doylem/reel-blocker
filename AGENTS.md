@@ -91,8 +91,10 @@ immersive player. One reel is allowed per visit to the player; a second
 one bounces you out. A "second reel" is either of:
 
 - **a new player label:** `collectReelPlayerKeys` returns the labels of every
-  *visible* player node. Mid-swipe, both reels are partly visible, so the
-  second label shows up straight away. Blind spot: two reels in a row by the
+  *visible* player node whose on-screen part fills at least 40% of the window
+  (`ReelAllowance.fillsEnoughOfScreen`). Mid-swipe, both reels pass that
+  bar near the halfway point. Without it, a small nudge that showed the next
+  reel's edge bounced you out (seen on device). Blind spot: two reels in a row by the
   same account have the same label.
 - **the pager moving:** a `TYPE_VIEW_SCROLLED` while the player is up, from a
   list at least 80% of the window height (`ReelAllowance.isReelPager`, which

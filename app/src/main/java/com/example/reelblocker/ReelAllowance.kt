@@ -84,6 +84,15 @@ class ReelAllowance(
 
     companion object {
         /**
+         * A player node counts as "on screen" once its visible part is at least
+         * 40% of the window. The reel pager is ~85% of the window, so mid-swipe
+         * both reels cross this near the halfway point, while the sliver of the
+         * next reel shown by a small nudge doesn't.
+         */
+        fun fillsEnoughOfScreen(visibleHeightPx: Int, windowHeightPx: Int): Boolean =
+            windowHeightPx > 0 && visibleHeightPx * 100 >= windowHeightPx * 40
+
+        /**
          * The reel pager is most of the screen: 1978 of 2340 px (84.5%) on the
          * Reels tab on a device, between the top bar and the bottom nav.
          */
