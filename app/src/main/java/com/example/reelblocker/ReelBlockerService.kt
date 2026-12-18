@@ -41,6 +41,9 @@ class ReelBlockerService : AccessibilityService() {
         private const val INSTAGRAM_PACKAGE = "com.instagram.android"
 
         private const val COOLDOWN_MS = 1_200L
+        // Minimum gap between full-tree Reels scans (what notificationTimeout
+        // used to provide before it was set to 0 for accurate scroll deltas).
+        private const val SCAN_INTERVAL_MS = 100L
 
         // Confirmed via a real adb logcat capture: Instagram does NOT expose
         // viewIdResourceName to the accessibility tree at all (every node came
@@ -80,6 +83,9 @@ class ReelBlockerService : AccessibilityService() {
     private var debugReceiver: BroadcastReceiver? = null
     private var foregroundPollRunning = false
     private var feedPausedUntil = 0L
+    private var lastScanTime = 0L
+    private var scanPending = false
+    private var reelsPlayerVisible = false
     private var onHomeFeed = false
 
     // --- Auto link-field cleaner (unrelated to Reels detection above) ---
@@ -140,6 +146,36 @@ class ReelBlockerService : AccessibilityService() {
             Log.d(FEED_TAG, "new day — stage reset to 0")
         }
 
+        // notificationTimeout is 0 so every scroll event (and its scrollDeltaY)
+        // arrives; otherwise the system drops intermediate events and the feed
+        // distance undercounts. The full-tree Reels scan is rate-limited here
+        // instead, with a trailing scan so the last change in a burst is never
+        // missed.
+        val now = System.currentTimeMillis()
+        val sinceScan = now - lastScanTime
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || sinceScan >= SCAN_INTERVAL_MS) {
+            scanNow()
+        } else if (!scanPending) {
+            scanPending = true
+            handler.postDelayed({
+                scanPending = false
+                scanNow()
+            }, SCAN_INTERVAL_MS - sinceScan)
+        }
+
+        if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && !reelsPlayerVisible) {
+            val root = findInstagramRoot() ?: return
+            try {
+                onFeedEvent(event, root)
+            } finally {
+                root.recycle()
+            }
+        }
+    }
+
+    /** Full-tree pass: optional debug dump, then the Reels tab redirect. */
+    private fun scanNow() {
+        lastScanTime = System.currentTimeMillis()
         val root = findInstagramRoot() ?: return
         try {
             if (dumpEnabled) {
@@ -152,18 +188,15 @@ class ReelBlockerService : AccessibilityService() {
                 }
             }
 
-            // Reels tab redirect (unchanged behaviour).
-            if (containsReelsNode(root)) {
+            reelsPlayerVisible = containsReelsNode(root)
+            if (reelsPlayerVisible) {
                 val now = System.currentTimeMillis()
                 if (now - lastActionTime >= COOLDOWN_MS) {
                     Log.d(TAG, "Reels player detected — redirecting to Home")
                     lastActionTime = now
                     goHomeOrBack(root)
                 }
-                return
             }
-
-            onFeedEvent(event, root)
         } finally {
             root.recycle()
         }

@@ -181,4 +181,23 @@ class FeedLimiterTest {
         assertFalse(FeedLimiter.isMainFeedList(300, 2400)) // stories tray
         assertFalse(FeedLimiter.isMainFeedList(100, 0))
     }
+
+    @Test
+    fun `a session that started on rows switches to pixels`() {
+        // Captured on a device: the first scroll event had dy=0 but from=0.
+        assertTrue(limiter.onHomeFeedScrolled(ScrollSample(deltaY = 0, viewportPx = 1000, firstVisibleIndex = 0)) is Decision.Progress)
+        // Rows advance fast (4-5 per screen), pixels advance slowly. Pixels win.
+        repeat(10) { i -> limiter.onHomeFeedScrolled(ScrollSample(deltaY = 100, viewportPx = 1000, firstVisibleIndex = i)) }
+        assertEquals(1.0, limiter.sessionScreens, 1e-9)
+    }
+
+    @Test
+    fun `pixel scroll back up does not add distance`() {
+        repeat(3) { pixels(1000) }
+        repeat(2) { pixels(-1000) }
+        repeat(2) { pixels(1000) }
+        assertEquals(3.0, limiter.sessionScreens, 1e-9)
+        pixels(500)
+        assertEquals(3.5, limiter.sessionScreens, 1e-9)
+    }
 }

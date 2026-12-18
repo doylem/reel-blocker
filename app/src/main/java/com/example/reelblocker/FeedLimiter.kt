@@ -28,11 +28,15 @@ class FeedLimiter(
     /**
      * One TYPE_VIEW_SCROLLED event from the home feed list.
      *
-     * Two ways to measure distance, depending on what Instagram's list reports:
-     * - [deltaY] pixels with [viewportPx] (the list's on-screen height), or
-     * - [firstVisibleIndex] (the event's fromIndex), treating one feed post as
-     *   roughly one screen length. RecyclerView usually reports deltaY = 0, so
-     *   this is the likely path.
+     * Two ways to measure distance:
+     * - [deltaY] pixels with [viewportPx] (the list's on-screen height). This
+     *   is the real measure. Instagram's feed reports scrollDeltaY (confirmed
+     *   on a device, Dec 2026), as long as the service receives every scroll
+     *   event (notificationTimeout = 0).
+     * - [firstVisibleIndex] (the event's fromIndex), treating one list row as
+     *   one screen. A fallback only: each post is several rows (header, media,
+     *   buttons, caption), so this overcounts about 4-5x. A session switches to
+     *   pixels as soon as a sample has them.
      * Pass 0 / -1 for whichever isn't available.
      */
     data class ScrollSample(
@@ -153,6 +157,14 @@ class FeedLimiter(
     private fun track(sample: ScrollSample): Boolean {
         val pixelsUsable = sample.deltaY != 0 && sample.viewportPx > 0
         val indexUsable = sample.firstVisibleIndex >= 0
+
+        if (mode == Mode.INDEX && pixelsUsable) {
+            // Pixels beat rows. Restart position tracking in pixel units,
+            // keeping whatever progress was already measured.
+            mode = Mode.PIXELS
+            position = 0.0
+            minPosition = 0.0
+        }
 
         when (mode) {
             null -> when {

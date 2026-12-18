@@ -99,12 +99,17 @@ detection, no per-item keys. See README for the user-facing description.
   never fired. The logo node collapses to zero height (`vis=false`) once you
   scroll, but stays in the tree, so its own visibility isn't checked; the
   page's visibility is the gate.
-- **Distance:** `FeedLimiter.ScrollSample` takes either `scrollDeltaY` /
-  list height (pixels → screens) or `fromIndex`, where one feed post counts
-  as about one screen. RecyclerView normally reports `scrollDeltaY = 0`, so
-  the index path is the likely one. The mode is locked for the session on
-  the first usable sample. Progress is the furthest point reached below the
-  highest point seen, so scrolling back up and down again doesn't add.
+- **Distance:** `FeedLimiter.ScrollSample` carries `scrollDeltaY` and the
+  list height (pixels → screens). Instagram's feed RecyclerView does report
+  `scrollDeltaY` (device capture, Dec 2026), but only if the service gets
+  every scroll event. That's why `notificationTimeout` is **0**: at 100 ms
+  the system dropped about 40% of scroll events, and their deltas with them.
+  To keep the cost down, the full-tree Reels scan is rate-limited in code
+  (`SCAN_INTERVAL_MS`, with a trailing scan). `fromIndex` is only a fallback.
+  Each post is several list rows, so it overcounts about 4–5×, and a session
+  switches to pixels as soon as one arrives. Progress is the furthest point
+  reached below the highest point seen, so scrolling back up and down again
+  doesn't add.
 - **Leaving Instagram:** the service only receives Instagram's events, so it
   can't see the launcher come forward. While a modal is up or a session is
   in progress, it polls `windows` once a second (this needs
