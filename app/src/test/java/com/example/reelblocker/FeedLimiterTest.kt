@@ -42,8 +42,8 @@ class FeedLimiterTest {
     }
 
     @Test
-    fun `allowances are 2_5 2 1_5 0 screens`() {
-        assertEquals(listOf(2.5, 2.0, 1.5, 0.0), (0..3).map { FeedLimiter.allowanceFor(it) })
+    fun `allowances are 2_5 2 1_5 then a quarter screen`() {
+        assertEquals(listOf(2.5, 2.0, 1.5, 0.25), (0..3).map { FeedLimiter.allowanceFor(it) })
     }
 
     @Test
@@ -115,7 +115,7 @@ class FeedLimiterTest {
             limiter.onModalOk()
         }
         assertEquals(3, limiter.stage)
-        assertEquals(Decision.Show(Modal.FINAL), pixels(1))
+        assertEquals(Decision.Show(Modal.FINAL), pixels(300))
     }
 
     @Test
@@ -126,18 +126,31 @@ class FeedLimiterTest {
     }
 
     @Test
-    fun `final stage triggers on any scroll even without usable data`() {
+    fun `opening instagram at the final stage does not trigger the modal`() {
         limiter.debugSetStage(3)
-        assertEquals(Decision.Show(Modal.FINAL), limiter.onHomeFeedScrolled(ScrollSample()))
+        // Captured on device: Instagram fires a dy=0 scroll event on launch.
+        assertEquals(
+            Decision.None,
+            limiter.onHomeFeedScrolled(ScrollSample(deltaY = 0, viewportPx = 1000, firstVisibleIndex = -1))
+        )
+        assertEquals(Decision.None, limiter.onHomeFeedScrolled(ScrollSample()))
+        assertNull(limiter.modalShowing)
+    }
+
+    @Test
+    fun `final stage triggers after a quarter screen of real scrolling`() {
+        limiter.debugSetStage(3)
+        assertTrue(pixels(200) is Decision.Progress)
+        assertEquals(Decision.Show(Modal.FINAL), pixels(100))
     }
 
     @Test
     fun `final ok keeps the stage at 3`() {
         limiter.debugSetStage(3)
-        pixels(10)
+        pixels(300)
         assertEquals(Modal.FINAL, limiter.onModalOk())
         assertEquals(3, limiter.stage)
-        assertEquals(Decision.Show(Modal.FINAL), pixels(10))
+        assertEquals(Decision.Show(Modal.FINAL), pixels(300))
     }
 
     @Test
@@ -158,7 +171,7 @@ class FeedLimiterTest {
         assertEquals(1, limiter.stage)
 
         limiter.debugSetStage(3)
-        pixels(10)
+        pixels(300)
         assertEquals(Modal.FINAL, limiter.onInstagramLeft())
         assertEquals(3, limiter.stage)
     }

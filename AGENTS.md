@@ -112,7 +112,7 @@ dy=…`, `Second reel (…) — bouncing out`.
 ### Home feed scroll limit
 
 Scrolling the Home feed has a daily allowance, in screen lengths, that
-shrinks: 2.5, then 2, then 1.5 screens, and after that any Home feed scroll shows a final
+shrinks: 2.5, then 2, then 1.5 screens, and after that a quarter screen of Home feed scrolling shows a final
 modal whose OK sends you to the Android home screen. The stage resets at
 local midnight. Feed content is deliberately not inspected: no reel
 detection, no per-item keys. See README for the user-facing description.

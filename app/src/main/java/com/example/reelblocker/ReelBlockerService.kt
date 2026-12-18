@@ -335,6 +335,9 @@ class ReelBlockerService : AccessibilityService() {
             }
             FeedLimiter.Modal.FINAL -> {
                 Log.d(FEED_TAG, "OK (final): going to Android home screen")
+                // Instagram keeps scrolling for a moment while it closes; without
+                // this pause that re-opened the final modal over the home screen.
+                feedPausedUntil = System.currentTimeMillis() + AFTER_OK_GRACE_MS
                 performGlobalAction(GLOBAL_ACTION_HOME)
             }
         }

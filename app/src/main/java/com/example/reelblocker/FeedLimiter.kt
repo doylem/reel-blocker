@@ -11,8 +11,8 @@ package com.example.reelblocker
  *
  * Ladder (resets at local midnight):
  *   stage 0: 2.5 screens, stage 1: 2, stage 2: 1.5 — going past shows the soft
- *   modal, whose OK advances the stage. Stage 3: 0 screens, any home-feed
- *   scroll shows the final modal; stage stays at 3 until the date rolls over.
+ *   modal, whose OK advances the stage. Stage 3: a quarter screen, then the
+ *   final modal; stage stays at 3 until the date rolls over.
  */
 class FeedLimiter(
     private val store: Store,
@@ -59,7 +59,12 @@ class FeedLimiter(
         const val FINAL_STAGE = 3
         // Screen lengths per stage. Halved from 5/4/3 after on-device testing:
         // 5 screens still felt like plenty of scrolling.
-        private val ALLOWANCES = doubleArrayOf(2.5, 2.0, 1.5, 0.0)
+        //
+        // The final stage is a quarter screen, not 0: Instagram fires a 0 px
+        // scroll event every time it opens on Home, so "any scroll event"
+        // meant the final modal on every launch, which locked you out of DMs
+        // too (found on device). A real scroll is still caught at once.
+        private val ALLOWANCES = doubleArrayOf(2.5, 2.0, 1.5, 0.25)
 
         fun allowanceFor(stage: Int): Double = ALLOWANCES[stage.coerceIn(0, FINAL_STAGE)]
 
@@ -112,12 +117,13 @@ class FeedLimiter(
     fun onHomeFeedScrolled(sample: ScrollSample): Decision {
         ensureToday()
         if (modalShowing != null) return Decision.None
-        if (stage >= FINAL_STAGE) return show(Modal.FINAL)
 
         if (!track(sample)) return Decision.None
         val allowance = allowanceFor(stage)
         // Small tolerance: summing many pixel fractions drifts by ~1e-15.
-        if (maxProgress > allowance + 1e-9) return show(Modal.SOFT)
+        if (maxProgress > allowance + 1e-9) {
+            return show(if (stage >= FINAL_STAGE) Modal.FINAL else Modal.SOFT)
+        }
         return Decision.Progress(maxProgress, allowance)
     }
 

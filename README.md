@@ -54,7 +54,7 @@ measured in screen lengths, that shrinks each time you use it up:
 | 0 | 2.5 screens | "Hey, let's get back to what matters." OK scrolls Home back to the top and refreshes |
 | 1 | 2 screens | Same |
 | 2 | 1.5 screens | Same |
-| 3 | none (any Home feed scroll) | Final modal. OK closes Instagram |
+| 3 | ¼ screen | Final modal. OK closes Instagram |
 
 - It only measures how far down the feed you've got. It doesn't look at
   what's in the feed. Scrolling back up, then down over the same ground,
