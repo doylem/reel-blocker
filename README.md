@@ -36,7 +36,39 @@ Reel by someuser. Double tap to play or pause.
 The moment that label appears, the service taps your Home tab for you. It
 deliberately does *not* match the wording Instagram uses for an inline
 "Suggested Reel" card in your normal Home feed (`"Suggested Reel by
-someuser, 41 comments, ..."`), so ordinary feed scrolling is untouched.
+someuser, 41 comments, ..."`). Those are covered by the Home feed scroll limit
+below instead.
+
+## Home feed scroll limit
+
+The Home feed never ends. The app gives you a daily scroll allowance,
+measured in screen lengths, that shrinks each time you use it up:
+
+| Stage | Home feed scroll allowed | When exceeded |
+|-------|-------------------------|---------------|
+| 0 | 5 screens | "Hey, let's get back to what matters." OK scrolls Home back to the top and refreshes |
+| 1 | 4 screens | Same |
+| 2 | 3 screens | Same |
+| 3 | none (any Home feed scroll) | Final modal. OK closes Instagram |
+
+- It only measures how far down the feed you've got. It doesn't look at
+  what's in the feed. Scrolling back up, then down over the same ground,
+  doesn't add distance.
+- The distance goes back to zero when you press OK or leave Instagram. The
+  stage doesn't: it only resets to 0 at local midnight. It's stored on the
+  phone, so it survives restarts and reboots.
+- The modal is a full-screen accessibility overlay. Tapping outside it,
+  swiping or pressing Back won't dismiss it. Only OK will.
+
+Debug builds accept these `adb` broadcasts for testing:
+
+```
+adb shell am broadcast -a com.example.reelblocker.DEBUG_RESET              # back to stage 0
+adb shell am broadcast -a com.example.reelblocker.DEBUG_SET_STAGE --ei stage 2
+adb shell am broadcast -a com.example.reelblocker.DEBUG_ROLL_DATE          # pretend it's a new day
+adb shell am broadcast -a com.example.reelblocker.DEBUG_DUMP --ez on true  # full tree dump on/off
+adb logcat -s ReelBlockerFeed:D
+```
 
 ## Install
 
@@ -104,8 +136,10 @@ maintenance burden every accessibility-service-based blocker (free or paid)
 has, there's no way around it.
 
 1. Install `adb` if you don't have it (see above).
-2. In `ReelBlockerService.kt`, set `DEBUG_DUMP = true`, rebuild, and reinstall
-   (`adb install -r app-debug.apk`).
+2. Turn on the tree dump with
+   `adb shell am broadcast -a com.example.reelblocker.DEBUG_DUMP --ez on true`
+   (or set `DEBUG_DUMP = true` in `ReelBlockerService.kt`, rebuild, and
+   reinstall with `adb install -r app-debug.apk`).
 3. Capture logs while opening Reels:
    ```
    adb logcat -s ReelBlocker:D ReelBlockerDump:D
@@ -117,8 +151,15 @@ has, there's no way around it.
    current exact wording even if it no longer matches.
 5. Update `isReelPlayerDescription()` in `ReelBlockerService.kt` to match the
    new wording, rebuild, reinstall.
-6. Set `DEBUG_DUMP = false` again once confirmed working, to stop the log
-   spam and save a little battery.
+6. Turn the dump off again (`--ez on false`, or set `DEBUG_DUMP = false`)
+   once it's confirmed working, to stop the log spam and save a little
+   battery.
+
+If the Home feed limit stops kicking in, check `adb logcat -s
+ReelBlockerFeed:D` while scrolling Home. Every feed scroll logs a `feed
+scroll dy=… from=…` line. If there are none, the Home tab probably isn't
+reporting itself as selected; the dump logs each node's `vis=`, `sel=`,
+`scroll=` and `bounds=` so you can check.
 
 ## Extending it
 
@@ -139,6 +180,10 @@ Home-feed wording that must *not* match. They run automatically in CI (`gradle t
 run them locally the same way if you have Gradle and the Android SDK
 installed (this project doesn't commit a Gradle wrapper, to keep the repo
 free of Android Studio requirements — see [Setup](#install) above).
+
+The Home feed scroll limit's ladder logic (distance tracking, stage changes,
+midnight reset) lives in `FeedLimiter`, which is also framework-free and
+covered by `FeedLimiterTest`.
 
 If you add a new matcher (e.g. for a different app or a different Instagram
 surface), add it to `ReelMatcher` and cover it with a test the same way.

@@ -1,11 +1,22 @@
 package com.example.reelblocker
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
+import java.time.LocalDate
 
 /**
  * Watches Instagram's screen (and ONLY Instagram's — see accessibility_service_config.xml)
@@ -26,6 +37,7 @@ class ReelBlockerService : AccessibilityService() {
         private const val TAG = "ReelBlocker"
         private const val DUMP_TAG = "ReelBlockerDump"
         private const val CLIP_TAG = "ReelBlockerClip"
+        private const val FEED_TAG = "ReelBlockerFeed"
         private const val INSTAGRAM_PACKAGE = "com.instagram.android"
 
         private const val COOLDOWN_MS = 1_200L
@@ -35,12 +47,40 @@ class ReelBlockerService : AccessibilityService() {
         // back null). Detection instead keys off the accessibility label
         // Instagram attaches to the immersive Reels player for screen-reader
         // users — see ReelMatcher.isReelPlayerDescription().
+        // Compile-time default; debug builds can also flip it at runtime with
+        //   adb shell am broadcast -a com.example.reelblocker.DEBUG_DUMP --ez on true
         private const val DEBUG_DUMP = false
         private const val DUMP_INTERVAL_MS = 2_000L
+
+        // --- Home feed scroll limit ---
+        private const val PREFS = "feed_limit"
+        private const val PREF_STAGE = "stage"
+        private const val PREF_DATE = "date"
+        private const val FOREGROUND_POLL_MS = 1_000L
+        private const val HOME_DOUBLE_TAP_GAP_MS = 150L
+        // After a soft OK, ignore the feed while Instagram scrolls to the top and
+        // refreshes, so that jump isn't measured against the new allowance.
+        private const val AFTER_OK_GRACE_MS = 2_000L
+
+        // Debug-only broadcasts (registered only in debuggable builds, and only
+        // senders holding android.permission.DUMP — i.e. `adb shell` — can send them).
+        private const val ACTION_DEBUG_RESET = "com.example.reelblocker.DEBUG_RESET"
+        private const val ACTION_DEBUG_SET_STAGE = "com.example.reelblocker.DEBUG_SET_STAGE"
+        private const val ACTION_DEBUG_ROLL_DATE = "com.example.reelblocker.DEBUG_ROLL_DATE"
+        private const val ACTION_DEBUG_DUMP = "com.example.reelblocker.DEBUG_DUMP"
     }
 
     private var lastActionTime = 0L
     private var lastDumpTime = 0L
+    private var dumpEnabled = DEBUG_DUMP
+
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var limiter: FeedLimiter
+    private lateinit var modal: FeedModalOverlay
+    private var debugReceiver: BroadcastReceiver? = null
+    private var foregroundPollRunning = false
+    private var feedPausedUntil = 0L
+    private var onHomeFeed = false
 
     // --- Auto link-field cleaner (unrelated to Reels detection above) ---
     // IG's in-app browser "Copy Link" button injects fbclid (and IG's own
@@ -90,13 +130,19 @@ class ReelBlockerService : AccessibilityService() {
             return
         }
 
-        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        val type = event.eventType
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            type != AccessibilityEvent.TYPE_VIEW_SCROLLED
         ) return
 
-        val root = rootInActiveWindow ?: return
+        if (limiter.ensureToday()) {
+            Log.d(FEED_TAG, "new day — stage reset to 0")
+        }
+
+        val root = findInstagramRoot() ?: return
         try {
-            if (DEBUG_DUMP) {
+            if (dumpEnabled) {
                 val now = System.currentTimeMillis()
                 if (now - lastDumpTime > DUMP_INTERVAL_MS) {
                     lastDumpTime = now
@@ -106,17 +152,203 @@ class ReelBlockerService : AccessibilityService() {
                 }
             }
 
-            val now = System.currentTimeMillis()
-            if (now - lastActionTime < COOLDOWN_MS) return
-
+            // Reels tab redirect (unchanged behaviour).
             if (containsReelsNode(root)) {
-                Log.d(TAG, "Reels player detected — redirecting to Home")
-                lastActionTime = now
-                goHomeOrBack(root)
+                val now = System.currentTimeMillis()
+                if (now - lastActionTime >= COOLDOWN_MS) {
+                    Log.d(TAG, "Reels player detected — redirecting to Home")
+                    lastActionTime = now
+                    goHomeOrBack(root)
+                }
+                return
             }
+
+            onFeedEvent(event, root)
         } finally {
             root.recycle()
         }
+    }
+
+    /**
+     * Instagram's root node. Usually [rootInActiveWindow], but while our own
+     * modal overlay is focused that's our window, so fall back to scanning
+     * the window list for Instagram's application window.
+     */
+    private fun findInstagramRoot(): AccessibilityNodeInfo? {
+        val active = rootInActiveWindow
+        if (active != null) {
+            if (active.packageName == INSTAGRAM_PACKAGE) return active
+            active.recycle()
+        }
+        for (window in windows) {
+            if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val r = window.root ?: continue
+            if (r.packageName == INSTAGRAM_PACKAGE) return r
+            r.recycle()
+        }
+        return null
+    }
+
+    // --- Home feed scroll limit -------------------------------------------------
+
+    /**
+     * Only TYPE_VIEW_SCROLLED matters here. It counts if the Home tab is selected
+     * and the scrolled list is the main feed (tall, so not the stories tray).
+     * Nothing in the feed's content is inspected.
+     */
+    private fun onFeedEvent(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
+        if (event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED) return
+        if (modal.isShowing) return
+        if (System.currentTimeMillis() < feedPausedUntil) return
+
+        val homeSelected = isHomeTabSelected(root)
+        if (homeSelected != onHomeFeed) {
+            onHomeFeed = homeSelected
+            Log.d(FEED_TAG, if (homeSelected) "home feed detected (stage ${limiter.stage})" else "left home feed")
+        }
+        if (!homeSelected) return
+
+        val source = event.source ?: return
+        val listBounds = Rect()
+        try {
+            source.getBoundsInScreen(listBounds)
+        } finally {
+            source.recycle()
+        }
+        val windowBounds = Rect().also { root.getBoundsInScreen(it) }
+        if (!FeedLimiter.isMainFeedList(listBounds.height(), windowBounds.height())) return
+
+        val deltaY = if (Build.VERSION.SDK_INT >= 28) event.scrollDeltaY else 0
+        val sample = FeedLimiter.ScrollSample(
+            deltaY = deltaY,
+            viewportPx = listBounds.height(),
+            firstVisibleIndex = event.fromIndex,
+        )
+        Log.d(
+            FEED_TAG,
+            "feed scroll dy=$deltaY scrollY=${event.scrollY} from=${event.fromIndex} " +
+                "to=${event.toIndex} items=${event.itemCount} viewport=${listBounds.height()}"
+        )
+        handleDecision(limiter.onHomeFeedScrolled(sample))
+        ensureForegroundPoll()
+    }
+
+    private fun handleDecision(decision: FeedLimiter.Decision) {
+        when (decision) {
+            is FeedLimiter.Decision.None -> Unit
+            is FeedLimiter.Decision.Progress -> Log.d(
+                FEED_TAG,
+                "scrolled %.1f/%d screens (stage %d)".format(
+                    decision.screens, decision.allowance, limiter.stage
+                )
+            )
+            is FeedLimiter.Decision.Show -> showModal(decision.modal)
+        }
+    }
+
+    private fun showModal(kind: FeedLimiter.Modal) {
+        Log.d(FEED_TAG, "modal shown: $kind (stage ${limiter.stage})")
+        modal.show(kind) { onModalOk() }
+        ensureForegroundPoll()
+    }
+
+    private fun onModalOk() {
+        val kind = limiter.onModalOk() ?: return
+        modal.dismiss()
+        when (kind) {
+            FeedLimiter.Modal.SOFT -> {
+                Log.d(FEED_TAG, "OK (soft): double-tapping Home, stage now ${limiter.stage}")
+                feedPausedUntil = System.currentTimeMillis() + AFTER_OK_GRACE_MS
+                tapHomeTab()
+                handler.postDelayed({ tapHomeTab() }, HOME_DOUBLE_TAP_GAP_MS)
+            }
+            FeedLimiter.Modal.FINAL -> {
+                Log.d(FEED_TAG, "OK (final): going to Android home screen")
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+        }
+    }
+
+    private fun tapHomeTab() {
+        val root = findInstagramRoot() ?: return
+        try {
+            val home = findHomeTabNode(root) ?: return
+            home.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            home.recycle()
+        } finally {
+            root.recycle()
+        }
+    }
+
+    /** Home tab in the bottom nav is visible and selected. */
+    private fun isHomeTabSelected(root: AccessibilityNodeInfo): Boolean {
+        val home = findHomeTabNode(root) ?: return false
+        val selected = home.isVisibleToUser && home.isSelected
+        home.recycle()
+        return selected
+    }
+
+    /**
+     * While a modal is up or a scroll session is in progress, check once a second
+     * whether Instagram is still on screen; if not, reset the session and drop
+     * the modal. (The service only receives Instagram's own events, so it never
+     * sees the launcher come forward — polling the window list is the way to
+     * notice.)
+     */
+    private fun ensureForegroundPoll() {
+        if (foregroundPollRunning) return
+        if (!modal.isShowing && !limiter.hasSession) return
+        foregroundPollRunning = true
+        handler.postDelayed(foregroundPoll, FOREGROUND_POLL_MS)
+    }
+
+    private val foregroundPoll = object : Runnable {
+        override fun run() {
+            if (!modal.isShowing && !limiter.hasSession) {
+                foregroundPollRunning = false
+                return
+            }
+            if (isInstagramOnScreen()) {
+                handler.postDelayed(this, FOREGROUND_POLL_MS)
+                return
+            }
+            foregroundPollRunning = false
+            val dropped = limiter.onInstagramLeft()
+            modal.dismiss()
+            Log.d(
+                FEED_TAG,
+                "Instagram left foreground — session reset" +
+                    (dropped?.let { ", dropped $it modal, stage now ${limiter.stage}" } ?: "")
+            )
+        }
+    }
+
+    private fun isInstagramOnScreen(): Boolean {
+        val list = windows
+        if (list.isEmpty()) return true // can't tell; don't reset spuriously
+        for (window in list) {
+            if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val r = window.root ?: continue
+            val isIg = r.packageName == INSTAGRAM_PACKAGE
+            r.recycle()
+            if (isIg) return true
+        }
+        return false
+    }
+
+    private fun applyDebugIntent(intent: Intent) {
+        when (intent.action) {
+            ACTION_DEBUG_RESET -> limiter.debugSetStage(0)
+            ACTION_DEBUG_SET_STAGE -> limiter.debugSetStage(intent.getIntExtra("stage", 0))
+            ACTION_DEBUG_ROLL_DATE -> limiter.debugRollDate()
+            ACTION_DEBUG_DUMP -> {
+                dumpEnabled = intent.getBooleanExtra("on", true)
+                Log.d(FEED_TAG, "debug: tree dump ${if (dumpEnabled) "on" else "off"}")
+                return
+            }
+            else -> return
+        }
+        Log.d(FEED_TAG, "debug: ${intent.action} -> stage ${limiter.stage}")
     }
 
     /** Logs every node's class name, view ID, and content description/text. */
@@ -127,7 +359,13 @@ class ReelBlockerService : AccessibilityService() {
         val cls = node.className ?: "-"
         val desc = node.contentDescription ?: "-"
         val text = node.text ?: "-"
-        Log.d(DUMP_TAG, "$indent[$depth] class=$cls id=$id desc=$desc text=$text")
+        val r = Rect().also { node.getBoundsInScreen(it) }
+        Log.d(
+            DUMP_TAG,
+            "$indent[$depth] class=$cls id=$id desc=$desc text=$text " +
+                "vis=${node.isVisibleToUser} sel=${node.isSelected} scroll=${node.isScrollable} " +
+                "bounds=${r.toShortString()}"
+        )
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
@@ -205,8 +443,56 @@ class ReelBlockerService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    override fun onCreate() {
+        super.onCreate()
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val store = object : FeedLimiter.Store {
+            override var stage: Int
+                get() = prefs.getInt(PREF_STAGE, 0)
+                set(value) { prefs.edit().putInt(PREF_STAGE, value).apply() }
+            override var date: String?
+                get() = prefs.getString(PREF_DATE, null)
+                set(value) { prefs.edit().putString(PREF_DATE, value).apply() }
+        }
+        limiter = FeedLimiter(store) { LocalDate.now().toString() }
+        modal = FeedModalOverlay(this)
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.d(TAG, "Reel Blocker service connected")
+        limiter.ensureToday()
+        Log.d(FEED_TAG, "feed limit stage ${limiter.stage}")
+        registerDebugReceiver()
+    }
+
+    private fun registerDebugReceiver() {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        if (debugReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = applyDebugIntent(intent)
+        }
+        val filter = IntentFilter().apply {
+            addAction(ACTION_DEBUG_RESET)
+            addAction(ACTION_DEBUG_SET_STAGE)
+            addAction(ACTION_DEBUG_ROLL_DATE)
+            addAction(ACTION_DEBUG_DUMP)
+        }
+        // Exported so `adb shell am broadcast` reaches it, but gated on the DUMP
+        // permission, which the shell user has and normal apps can't get.
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(receiver, filter, android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter, android.Manifest.permission.DUMP, null)
+        }
+        debugReceiver = receiver
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        debugReceiver?.let { unregisterReceiver(it) }
+        debugReceiver = null
+        modal.dismiss()
+        super.onDestroy()
     }
 }

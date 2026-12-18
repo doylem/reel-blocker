@@ -60,6 +60,14 @@ real. Any future detection logic must preserve this visibility gate.
   (`DEBUG_DUMP`) and a permanent low-cost "near-miss" log line (any node
   whose description merely contains "reel", cheap since it's a simple
   substring check) for diagnosing future Instagram wording changes.
+- `FeedLimiter.kt` — pure (framework-free) ladder logic for the Home feed
+  scroll limit: per-session distance tracking, stage advance, midnight
+  reset, "never stack modals". Persistence and "today" are injected (`Store`,
+  `today: () -> String`) so it's JVM-testable; the service backs `Store`
+  with SharedPreferences (`feed_limit` prefs: `stage`, `date`).
+- `FeedModalOverlay.kt` — the full-screen `TYPE_ACCESSIBILITY_OVERLAY`
+  modal (no overlay permission needed). Focusable so Back is delivered to
+  it and swallowed; clickable root so all touches are consumed.
 - `MainActivity.kt` — trivial status screen (shows whether the accessibility
   service is currently enabled) + a button that opens Accessibility settings
   directly.
@@ -67,8 +75,45 @@ real. Any future detection logic must preserve this visibility gate.
   `android:packageNames="com.instagram.android"` is what scopes the service
   to Instagram only. `android:canRetrieveWindowContent="true"` is required
   for tree inspection.
-- `app/src/test/.../ReelMatcherTest.kt` — JUnit unit tests for `ReelMatcher`.
+- `app/src/test/.../ReelMatcherTest.kt` / `FeedLimiterTest.kt` — JUnit unit
+  tests for `ReelMatcher` and `FeedLimiter`.
   Runs in CI via `gradle testDebugUnitTest` before every build.
+
+### Home feed scroll limit
+
+Scrolling the Home feed has a daily allowance, in screen lengths, that
+shrinks: 5, then 4, then 3, and after that any Home feed scroll shows a final
+modal whose OK sends you to the Android home screen. The stage resets at
+local midnight. Feed content is deliberately not inspected: no reel
+detection, no per-item keys. See README for the user-facing description.
+
+- **Home feed gate:** the event is `TYPE_VIEW_SCROLLED`, the bottom-nav Home
+  tab (`findHomeTabNode`) is `isVisibleToUser && isSelected`, no immersive
+  Reels player is visible (the redirect runs first and short-circuits), and
+  the scrolled list is at least half the window height
+  (`FeedLimiter.isMainFeedList`). That last check keeps out the stories tray.
+- **Distance:** `FeedLimiter.ScrollSample` takes either `scrollDeltaY` /
+  list height (pixels → screens) or `fromIndex`, where one feed post counts
+  as about one screen. RecyclerView normally reports `scrollDeltaY = 0`, so
+  the index path is the likely one. The mode is locked for the session on
+  the first usable sample. Progress is the furthest point reached below the
+  highest point seen, so scrolling back up and down again doesn't add.
+- **Leaving Instagram:** the service only receives Instagram's events, so it
+  can't see the launcher come forward. While a modal is up or a session is
+  in progress, it polls `windows` once a second (this needs
+  `flagRetrieveInteractiveWindows`) and resets the session and drops the
+  modal once no Instagram application window is left. A dropped modal
+  counts as acknowledged: a soft one still advances the stage, so leaving
+  Instagram can't be used to dodge it.
+- **Soft OK:** taps Home twice, 150 ms apart (Instagram treats that as
+  scroll to top and refresh), then ignores feed scrolls for 2 s.
+- **Debug broadcasts** (only registered in debuggable builds, and only
+  accepted from senders holding `android.permission.DUMP`, i.e. `adb shell`):
+  `DEBUG_RESET`, `DEBUG_SET_STAGE --ei stage N`, `DEBUG_ROLL_DATE`,
+  `DEBUG_DUMP --ez on true|false` (all under `com.example.reelblocker.`).
+  Logs go to the `ReelBlockerFeed` tag. Every feed scroll logs its raw
+  `dy`/`scrollY`/`from`/`to`/`items`, which is what to check if distances
+  look wrong on a new Instagram build.
 
 ## Build / CI / release pipeline
 
@@ -99,7 +144,8 @@ real. Any future detection logic must preserve this visibility gate.
 
 ## Testing
 
-Unit tests cover `ReelMatcher` only — the pure string-matching logic. The
+Unit tests cover `ReelMatcher` (string matching) and `FeedLimiter` (the
+ladder and scroll-distance tracking). The
 accessibility-tree-walking code in `ReelBlockerService` (`containsReelsNode`,
 `findHomeTabNode`, `dumpTree`) depends on `android.view.accessibility.*`
 framework types and is not unit tested; it's exercised by manual on-device

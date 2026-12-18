@@ -1,4 +1,10 @@
 <resources>
     <string name="app_name">Reel Blocker</string>
-    <string name="accessibility_service_description">Watches only Instagram\'s screen. When it detects the Reels player, it switches you to the Home tab. Nothing is read, stored, or sent anywhere — it never looks at any other app.</string>
+    <string name="accessibility_service_description">Watches only Instagram\'s screen. When it detects the Reels player, it switches you to the Home tab, and it limits how far you can scroll the Home feed each day. Nothing is read, stored, or sent anywhere — it never looks at any other app.</string>
+
+    <!-- Home feed reel limit modals -->
+    <string name="modal_soft_title">Hey, let\'s get back to what matters.</string>
+    <string name="modal_final_title">No, no, no, Matty.</string>
+    <string name="modal_final_subtitle">You don\'t want it this way.</string>
+    <string name="modal_ok">OK</string>
 </resources>
