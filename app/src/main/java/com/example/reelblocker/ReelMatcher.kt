@@ -41,4 +41,14 @@ object ReelMatcher {
         return (description != null && description.equals("Home", ignoreCase = true)) ||
             (viewId != null && viewId.contains("feed_tab", ignoreCase = true))
     }
+
+    /**
+     * The logo in the Home feed's top bar. Captured from a real device (Dec
+     * 2026): `class=ImageView desc=Instagram Home Feed`, a sibling of the feed
+     * RecyclerView inside the Home ViewPager page. The bottom-nav tabs never
+     * report isSelected, so this header is how the service recognises the Home
+     * feed. The header collapses when you scroll, but the node stays in the tree.
+     */
+    fun isHomeFeedHeader(description: String?): Boolean =
+        description != null && description.equals("Instagram Home Feed", ignoreCase = true)
 }

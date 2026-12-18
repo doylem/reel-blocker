@@ -87,11 +87,18 @@ modal whose OK sends you to the Android home screen. The stage resets at
 local midnight. Feed content is deliberately not inspected: no reel
 detection, no per-item keys. See README for the user-facing description.
 
-- **Home feed gate:** the event is `TYPE_VIEW_SCROLLED`, the bottom-nav Home
-  tab (`findHomeTabNode`) is `isVisibleToUser && isSelected`, no immersive
-  Reels player is visible (the redirect runs first and short-circuits), and
-  the scrolled list is at least half the window height
-  (`FeedLimiter.isMainFeedList`). That last check keeps out the stories tray.
+- **Home feed gate:** the event is `TYPE_VIEW_SCROLLED`, no immersive Reels
+  player is visible (the redirect runs first and short-circuits), and the
+  scrolled list is the Home feed (`isHomeFeedList`). That means its parent
+  (the Home ViewPager page) is `isVisibleToUser` and also holds the top-bar
+  logo `desc="Instagram Home Feed"` (`ReelMatcher.isHomeFeedHeader`). The
+  list must also be at least half the window height
+  (`FeedLimiter.isMainFeedList`), which keeps out the stories tray. Don't
+  use the bottom-nav Home tab for this: a device capture showed Instagram
+  never sets `isSelected` on any tab, so the first version of this gate
+  never fired. The logo node collapses to zero height (`vis=false`) once you
+  scroll, but stays in the tree, so its own visibility isn't checked; the
+  page's visibility is the gate.
 - **Distance:** `FeedLimiter.ScrollSample` takes either `scrollDeltaY` /
   list height (pixels → screens) or `fromIndex`, where one feed post counts
   as about one screen. RecyclerView normally reports `scrollDeltaY = 0`, so

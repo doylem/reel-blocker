@@ -72,4 +72,16 @@ class ReelMatcherTest {
         assertFalse(ReelMatcher.isHomeTabNode("Profile", "com.instagram.android:id/profile_tab"))
         assertFalse(ReelMatcher.isHomeTabNode(null, null))
     }
+
+    @Test
+    fun `recognizes the Home feed header logo captured from a device`() {
+        assertTrue(ReelMatcher.isHomeFeedHeader("Instagram Home Feed"))
+    }
+
+    @Test
+    fun `does not treat other top bar items as the Home feed header`() {
+        assertFalse(ReelMatcher.isHomeFeedHeader("Notifications"))
+        assertFalse(ReelMatcher.isHomeFeedHeader("Home"))
+        assertFalse(ReelMatcher.isHomeFeedHeader(null))
+    }
 }

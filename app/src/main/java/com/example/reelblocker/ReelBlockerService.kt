@@ -192,8 +192,8 @@ class ReelBlockerService : AccessibilityService() {
     // --- Home feed scroll limit -------------------------------------------------
 
     /**
-     * Only TYPE_VIEW_SCROLLED matters here. It counts if the Home tab is selected
-     * and the scrolled list is the main feed (tall, so not the stories tray).
+     * Only TYPE_VIEW_SCROLLED matters here. It counts if the scrolled list is the
+     * Home feed (see [isHomeFeedList]) and is tall, so not the stories tray.
      * Nothing in the feed's content is inspected.
      */
     private fun onFeedEvent(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
@@ -201,20 +201,20 @@ class ReelBlockerService : AccessibilityService() {
         if (modal.isShowing) return
         if (System.currentTimeMillis() < feedPausedUntil) return
 
-        val homeSelected = isHomeTabSelected(root)
-        if (homeSelected != onHomeFeed) {
-            onHomeFeed = homeSelected
-            Log.d(FEED_TAG, if (homeSelected) "home feed detected (stage ${limiter.stage})" else "left home feed")
-        }
-        if (!homeSelected) return
-
         val source = event.source ?: return
         val listBounds = Rect()
+        val isHome: Boolean
         try {
+            isHome = isHomeFeedList(source)
             source.getBoundsInScreen(listBounds)
         } finally {
             source.recycle()
         }
+        if (isHome != onHomeFeed) {
+            onHomeFeed = isHome
+            Log.d(FEED_TAG, if (isHome) "home feed detected (stage ${limiter.stage})" else "left home feed")
+        }
+        if (!isHome) return
         val windowBounds = Rect().also { root.getBoundsInScreen(it) }
         if (!FeedLimiter.isMainFeedList(listBounds.height(), windowBounds.height())) return
 
@@ -280,12 +280,34 @@ class ReelBlockerService : AccessibilityService() {
         }
     }
 
-    /** Home tab in the bottom nav is visible and selected. */
-    private fun isHomeTabSelected(root: AccessibilityNodeInfo): Boolean {
-        val home = findHomeTabNode(root) ?: return false
-        val selected = home.isVisibleToUser && home.isSelected
-        home.recycle()
-        return selected
+    /**
+     * True if [list] (the source of a scroll event) is the Home feed: its parent
+     * is the Home ViewPager page, which must be visible to the user (Instagram
+     * keeps the other tabs' pages in the tree off-screen), and that page also
+     * holds the "Instagram Home Feed" top-bar logo. Instagram's bottom-nav tabs
+     * never report isSelected, so the tab bar can't be used for this.
+     */
+    private fun isHomeFeedList(list: AccessibilityNodeInfo): Boolean {
+        val page = list.parent ?: return false
+        try {
+            if (!page.isVisibleToUser) return false
+            return containsHomeFeedHeader(page, 0)
+        } finally {
+            page.recycle()
+        }
+    }
+
+    private fun containsHomeFeedHeader(node: AccessibilityNodeInfo, depth: Int): Boolean {
+        if (ReelMatcher.isHomeFeedHeader(node.contentDescription?.toString())) return true
+        if (depth >= 2) return false
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            // Don't descend into the feed list itself; the header is a sibling.
+            val hit = !child.isScrollable && containsHomeFeedHeader(child, depth + 1)
+            child.recycle()
+            if (hit) return true
+        }
+        return false
     }
 
     /**

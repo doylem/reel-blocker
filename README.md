@@ -157,9 +157,10 @@ has, there's no way around it.
 
 If the Home feed limit stops kicking in, check `adb logcat -s
 ReelBlockerFeed:D` while scrolling Home. Every feed scroll logs a `feed
-scroll dy=… from=…` line. If there are none, the Home tab probably isn't
-reporting itself as selected; the dump logs each node's `vis=`, `sel=`,
-`scroll=` and `bounds=` so you can check.
+scroll dy=… from=…` line. If there are none, Instagram has probably renamed
+the Home feed's top-bar logo (currently `desc=Instagram Home Feed`). The dump
+logs each node's `vis=`, `sel=`, `scroll=` and `bounds=` so you can find the
+new one and update `isHomeFeedHeader()` in `ReelMatcher.kt`.
 
 ## Extending it
 
