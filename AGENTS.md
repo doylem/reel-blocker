@@ -95,7 +95,7 @@ one bounces you out. A "second reel" is either of:
   second label shows up straight away. Blind spot: two reels in a row by the
   same account have the same label.
 - **the pager moving:** a `TYPE_VIEW_SCROLLED` while the player is up, from a
-  list at least 85% of the window height (`ReelAllowance.isReelPager`, which
+  list at least 80% of the window height (`ReelAllowance.isReelPager`, which
   keeps out comment sheets), whose net `scrollDeltaY` passes half the list
   height. A small drag that snaps back doesn't count.
 
@@ -135,11 +135,13 @@ detection, no per-item keys. See README for the user-facing description.
   every scroll event. That's why `notificationTimeout` is **0**: at 100 ms
   the system dropped about 40% of scroll events, and their deltas with them.
   To keep the cost down, the full-tree Reels scan is rate-limited in code
-  (`SCAN_INTERVAL_MS`, with a trailing scan). `fromIndex` is only a fallback.
-  Each post is several list rows, so it overcounts about 4–5×, and a session
-  switches to pixels as soon as one arrives. Progress is the furthest point
-  reached below the highest point seen, so scrolling back up and down again
-  doesn't add.
+  (`SCAN_INTERVAL_MS`, with a trailing scan). Events with `dy = 0` are
+  ignored. Instagram fires several of those every time it opens; when stage
+  3 counted any scroll event, that locked you out of the app. There is
+  deliberately no `fromIndex` (row) fallback: each post is several rows, so
+  it overcounted 4–5×, and rows shift when posts load in. Progress is the
+  furthest point reached below the highest point seen, so scrolling back up
+  and down again doesn't add.
 - **Leaving Instagram:** the service only receives Instagram's events, so it
   can't see the launcher come forward. While a modal is up or a session is
   in progress, it polls `windows` once a second (this needs

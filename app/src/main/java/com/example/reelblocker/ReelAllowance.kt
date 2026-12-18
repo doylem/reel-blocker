@@ -83,8 +83,11 @@ class ReelAllowance(
     }
 
     companion object {
-        /** The reel pager is (nearly) full screen. */
+        /**
+         * The reel pager is most of the screen: 1978 of 2340 px (84.5%) on the
+         * Reels tab on a device, between the top bar and the bottom nav.
+         */
         fun isReelPager(listHeightPx: Int, windowHeightPx: Int): Boolean =
-            windowHeightPx > 0 && listHeightPx * 100 >= windowHeightPx * 85
+            windowHeightPx > 0 && listHeightPx * 100 >= windowHeightPx * 80
     }
 }

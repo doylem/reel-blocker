@@ -289,11 +289,7 @@ class ReelBlockerService : AccessibilityService() {
         if (!FeedLimiter.isMainFeedList(listBounds.height(), windowBounds.height())) return
 
         val deltaY = if (Build.VERSION.SDK_INT >= 28) event.scrollDeltaY else 0
-        val sample = FeedLimiter.ScrollSample(
-            deltaY = deltaY,
-            viewportPx = listBounds.height(),
-            firstVisibleIndex = event.fromIndex,
-        )
+        val sample = FeedLimiter.ScrollSample(deltaY = deltaY, viewportPx = listBounds.height())
         Log.d(
             FEED_TAG,
             "feed scroll dy=$deltaY scrollY=${event.scrollY} from=${event.fromIndex} " +

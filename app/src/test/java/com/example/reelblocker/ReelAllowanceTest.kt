@@ -102,6 +102,7 @@ class ReelAllowanceTest {
     fun `reel pager must be nearly full screen`() {
         assertTrue(ReelAllowance.isReelPager(2340, 2340))
         assertTrue(ReelAllowance.isReelPager(2100, 2340))
+        assertTrue(ReelAllowance.isReelPager(1978, 2340)) // Reels tab, measured on device
         assertFalse(ReelAllowance.isReelPager(1400, 2340))
         assertFalse(ReelAllowance.isReelPager(100, 0))
     }

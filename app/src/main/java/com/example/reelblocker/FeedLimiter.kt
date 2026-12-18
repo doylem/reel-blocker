@@ -28,21 +28,19 @@ class FeedLimiter(
     /**
      * One TYPE_VIEW_SCROLLED event from the home feed list.
      *
-     * Two ways to measure distance:
-     * - [deltaY] pixels with [viewportPx] (the list's on-screen height). This
-     *   is the real measure. Instagram's feed reports scrollDeltaY (confirmed
-     *   on a device, Dec 2026), as long as the service receives every scroll
-     *   event (notificationTimeout = 0).
-     * - [firstVisibleIndex] (the event's fromIndex), treating one list row as
-     *   one screen. A fallback only: each post is several rows (header, media,
-     *   buttons, caption), so this overcounts about 4-5x. A session switches to
-     *   pixels as soon as a sample has them.
-     * Pass 0 / -1 for whichever isn't available.
+     * [deltaY] pixels over [viewportPx] (the list's on-screen height) gives
+     * screens. Instagram's feed reports scrollDeltaY (confirmed on a device,
+     * Dec 2026), as long as the service receives every scroll event
+     * (notificationTimeout = 0). Events with deltaY = 0, like the ones
+     * Instagram fires when it opens, carry no distance and are ignored.
+     *
+     * There's deliberately no fallback on the event's fromIndex (list row).
+     * Each post is several rows, so it overcounted 4-5x, and rows shift when
+     * Instagram loads posts in, which could trip the final modal on its own.
      */
     data class ScrollSample(
         val deltaY: Int = 0,
         val viewportPx: Int = 0,
-        val firstVisibleIndex: Int = -1,
     )
 
     enum class Modal { SOFT, FINAL }
@@ -53,7 +51,6 @@ class FeedLimiter(
         data class Show(val modal: Modal) : Decision()
     }
 
-    private enum class Mode { PIXELS, INDEX }
 
     companion object {
         const val FINAL_STAGE = 3
@@ -83,7 +80,7 @@ class FeedLimiter(
     // furthest you've got below it. Measuring from the lowest point means
     // scrolling back up never adds distance, and scrolling back down over
     // ground you've already covered doesn't either.
-    private var mode: Mode? = null
+    private var tracking = false
     private var position = 0.0
     private var minPosition = 0.0
     private var maxProgress = 0.0
@@ -98,7 +95,7 @@ class FeedLimiter(
     val sessionScreens: Double get() = maxProgress
 
     /** True once there's session state worth resetting when Instagram leaves. */
-    val hasSession: Boolean get() = mode != null
+    val hasSession: Boolean get() = tracking
 
     /**
      * Call on every event. Resets to stage 0 (and clears the session) if the
@@ -164,53 +161,16 @@ class FeedLimiter(
 
     /** Updates position from [sample]. Returns false if it carried no usable data. */
     private fun track(sample: ScrollSample): Boolean {
-        val pixelsUsable = sample.deltaY != 0 && sample.viewportPx > 0
-        val indexUsable = sample.firstVisibleIndex >= 0
-
-        if (mode == Mode.INDEX && pixelsUsable) {
-            // Pixels beat rows. Restart position tracking in pixel units,
-            // keeping whatever progress was already measured.
-            mode = Mode.PIXELS
-            position = 0.0
-            minPosition = 0.0
-        }
-
-        when (mode) {
-            null -> when {
-                pixelsUsable -> {
-                    mode = Mode.PIXELS
-                    position = 0.0
-                    minPosition = 0.0
-                }
-                indexUsable -> {
-                    mode = Mode.INDEX
-                    position = sample.firstVisibleIndex.toDouble()
-                    minPosition = position
-                    return true
-                }
-                else -> return false
-            }
-            else -> Unit
-        }
-
-        when (mode) {
-            Mode.PIXELS -> {
-                if (!pixelsUsable) return false
-                position += sample.deltaY.toDouble() / sample.viewportPx
-            }
-            Mode.INDEX -> {
-                if (!indexUsable) return false
-                position = sample.firstVisibleIndex.toDouble()
-            }
-            null -> return false
-        }
+        if (sample.deltaY == 0 || sample.viewportPx <= 0) return false
+        tracking = true
+        position += sample.deltaY.toDouble() / sample.viewportPx
         if (position < minPosition) minPosition = position
         if (position - minPosition > maxProgress) maxProgress = position - minPosition
         return true
     }
 
     private fun resetSession() {
-        mode = null
+        tracking = false
         position = 0.0
         minPosition = 0.0
         maxProgress = 0.0

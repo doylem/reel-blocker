@@ -23,7 +23,6 @@ class FeedLimiterTest {
 
     /** Viewport of 1000 px, so 1000 px = 1 screen. */
     private fun pixels(dy: Int) = limiter.onHomeFeedScrolled(ScrollSample(deltaY = dy, viewportPx = 1000))
-    private fun index(i: Int) = limiter.onHomeFeedScrolled(ScrollSample(firstVisibleIndex = i))
 
     /** Scrolls [screens] down in 100 px steps, returning the last decision. */
     private fun scrollDown(screens: Double): Decision {
@@ -75,19 +74,10 @@ class FeedLimiterTest {
     }
 
     @Test
-    fun `row index is a fallback when there are no pixel deltas`() {
-        index(0)
-        assertEquals(2.0, index(2).screens(), 1e-9)
-        assertEquals(Decision.Show(Modal.SOFT), index(3))
-    }
-
-    @Test
-    fun `a session that started on rows switches to pixels`() {
-        // Captured on a device: the first scroll event had dy=0 but from=0.
-        limiter.onHomeFeedScrolled(ScrollSample(deltaY = 0, viewportPx = 1000, firstVisibleIndex = 0))
-        // Rows advance fast (4-5 per screen), pixels slowly. Pixels win.
-        repeat(10) { i -> limiter.onHomeFeedScrolled(ScrollSample(deltaY = 100, viewportPx = 1000, firstVisibleIndex = i)) }
-        assertEquals(1.0, limiter.sessionScreens, 1e-9)
+    fun `zero-distance events do not start a session`() {
+        repeat(6) { pixels(0) } // what Instagram fires when it opens
+        assertFalse(limiter.hasSession)
+        assertEquals(0.0, limiter.sessionScreens, 1e-9)
     }
 
     @Test
@@ -129,10 +119,7 @@ class FeedLimiterTest {
     fun `opening instagram at the final stage does not trigger the modal`() {
         limiter.debugSetStage(3)
         // Captured on device: Instagram fires a dy=0 scroll event on launch.
-        assertEquals(
-            Decision.None,
-            limiter.onHomeFeedScrolled(ScrollSample(deltaY = 0, viewportPx = 1000, firstVisibleIndex = -1))
-        )
+        assertEquals(Decision.None, pixels(0))
         assertEquals(Decision.None, limiter.onHomeFeedScrolled(ScrollSample()))
         assertNull(limiter.modalShowing)
     }
