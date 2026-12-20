@@ -79,6 +79,7 @@ class ReelBlockerService : AccessibilityService() {
         // to provide before it was set to 0 for accurate scroll deltas).
         private const val SCAN_INTERVAL_MS = 100L
         private const val BACK_RECHECK_MS = 250L
+        private const val YOUTUBE_SHORT_KEY = "yt:short"
 
         // Compile-time default; debug builds can also flip it at runtime with
         //   adb shell am broadcast -a com.example.reelblocker.DEBUG_DUMP --ez on true
@@ -341,10 +342,13 @@ class ReelBlockerService : AccessibilityService() {
                 }
             }
             App.YOUTUBE -> {
+                // One fixed key: it only says "the Shorts player is up". Moving to
+                // another Short is caught by the pager scroll check instead
+                // (see ReelMatcher.isYouTubeShortPage for why).
                 if (ReelMatcher.isYouTubeShortPage(node.viewIdResourceName) && node.isVisibleToUser &&
                     fillsEnough(node, windowHeightPx)
                 ) {
-                    out.playerKeys.add(youTubeShortKey(node))
+                    out.playerKeys.add(YOUTUBE_SHORT_KEY)
                 }
             }
         }
@@ -381,28 +385,6 @@ class ReelBlockerService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             val found = findFacebookAuthor(child, depth + 1)
-            child.recycle()
-            if (found != null) return found
-        }
-        return null
-    }
-
-    /**
-     * Key for a YouTube Shorts page: its "@channel title" line, or just the
-     * channel (from "Subscribe to @…") if there's no title line.
-     */
-    private fun youTubeShortKey(page: AccessibilityNodeInfo): String {
-        findInTree(page, 0) { d -> d.takeIf { ReelMatcher.isYouTubeShortTitle(it) } }?.let { return "yt:$it" }
-        return "yt:" + (findInTree(page, 0) { ReelMatcher.youTubeShortChannel(it) } ?: "?")
-    }
-
-    /** First non-null [pick] over the content descriptions in [node]'s subtree. */
-    private fun findInTree(node: AccessibilityNodeInfo, depth: Int, pick: (String) -> String?): String? {
-        node.contentDescription?.toString()?.let { d -> pick(d)?.let { return it } }
-        if (depth >= 20) return null
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findInTree(child, depth + 1, pick)
             child.recycle()
             if (found != null) return found
         }

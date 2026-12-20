@@ -38,25 +38,14 @@ object ReelMatcher {
     // Captured with `uiautomator dump` on a device, Dec 2026, YouTube 21.50.522.
     // Unlike Instagram and Facebook, YouTube exposes resource IDs.
 
-    /** One page (one Short) in the Shorts player's `reel_recycler`. */
+    /**
+     * One page (one Short) in the Shorts player's `reel_recycler`. Only used
+     * to tell that the player is on screen: moving on to another Short is
+     * caught by the pager scroll check, because the page's labels (channel,
+     * title) load a moment after the page and made one Short look like two.
+     */
     fun isYouTubeShortPage(viewId: String?): Boolean =
         viewId != null && viewId.endsWith(":id/reel_player_page_container")
-
-    private val YT_SUBSCRIBE_REGEX = Regex("^Subscribe to (@.+?)\\.?$")
-
-    private val YT_TITLE_REGEX = Regex("^@\\S+\\s+\\S")
-
-    /**
-     * The label each Shorts page gives its channel-and-title line, e.g.
-     * "@FuncrazeXFusion Ranking the Best Mentalist Edits PART 3 🥶🔥#…".
-     * Distinct per Short, so it's the preferred key.
-     */
-    fun isYouTubeShortTitle(description: String?): Boolean =
-        description != null && YT_TITLE_REGEX.containsMatchIn(description)
-
-    /** "Subscribe to @FuncrazeXFusion." -> "@FuncrazeXFusion" (the Short's channel). */
-    fun youTubeShortChannel(description: String?): String? =
-        description?.let { YT_SUBSCRIBE_REGEX.find(it)?.groupValues?.get(1) }
 
     // --- Facebook (com.facebook.katana) --------------------------------------
     // Captured with `uiautomator dump` on a device, Dec 2026, Facebook

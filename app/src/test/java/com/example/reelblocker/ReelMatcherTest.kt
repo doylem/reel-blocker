@@ -147,21 +147,6 @@ class ReelMatcherTest {
     }
 
     @Test
-    fun `recognizes the youtube shorts channel and title line`() {
-        assertTrue(ReelMatcher.isYouTubeShortTitle("@FuncrazeXFusion Ranking the Best Mentalist Edits PART 3 🥶🔥#thementalistedit"))
-        assertFalse(ReelMatcher.isYouTubeShortTitle("@FuncrazeXFusion"))
-        assertFalse(ReelMatcher.isYouTubeShortTitle("Subscribe to @FuncrazeXFusion."))
-        assertFalse(ReelMatcher.isYouTubeShortTitle("Share this video"))
-        assertFalse(ReelMatcher.isYouTubeShortTitle(null))
-    }
-
-    @Test
-    fun `reads the youtube shorts channel`() {
-        assertEquals("@FuncrazeXFusion", ReelMatcher.youTubeShortChannel("Subscribe to @FuncrazeXFusion."))
-        assertNull(ReelMatcher.youTubeShortChannel("Share this video"))
-    }
-
-    @Test
     fun `instagram player matcher ignores facebook labels`() {
         assertFalse(ReelMatcher.isReelPlayerDescription("Reel"))
     }
