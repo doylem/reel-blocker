@@ -36,11 +36,16 @@ import java.time.LocalDate
  */
 class ReelBlockerService : AccessibilityService() {
 
-    /** The apps this service handles. Each has its own budget and state. */
-    private enum class App(val pkg: String, val prefsName: String) {
+    /**
+     * The apps this service handles. Each has its own state and (if
+     * [limitsFeed]) its own Home feed budget.
+     */
+    private enum class App(val pkg: String, val prefsName: String, val limitsFeed: Boolean) {
         // "feed_limit" predates Facebook support; kept so Instagram's stage survives the update.
-        INSTAGRAM("com.instagram.android", "feed_limit"),
-        FACEBOOK("com.facebook.katana", "feed_limit_facebook");
+        INSTAGRAM("com.instagram.android", "feed_limit", limitsFeed = true),
+        FACEBOOK("com.facebook.katana", "feed_limit_facebook", limitsFeed = true),
+        // Normal YouTube videos and the Home feed are fine; only Shorts are limited.
+        YOUTUBE("com.google.android.youtube", "feed_limit_youtube", limitsFeed = false);
 
         companion object {
             fun of(pkg: CharSequence?): App? = values().firstOrNull { it.pkg == pkg }
@@ -196,7 +201,10 @@ class ReelBlockerService : AccessibilityService() {
         if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             val root = findAppRoot(app) ?: return
             try {
-                if (state.reelsPlayerVisible) onPlayerScrolled(state, event, root) else onFeedEvent(state, event, root)
+                when {
+                    state.reelsPlayerVisible -> onPlayerScrolled(state, event, root)
+                    app.limitsFeed -> onFeedEvent(state, event, root)
+                }
             } finally {
                 root.recycle()
             }
@@ -337,6 +345,13 @@ class ReelBlockerService : AccessibilityService() {
                     out.playerKeys.add(facebookReelKey(node))
                 }
             }
+            App.YOUTUBE -> {
+                if (ReelMatcher.isYouTubeShortPage(node.viewIdResourceName) && node.isVisibleToUser &&
+                    fillsEnough(node, windowHeightPx)
+                ) {
+                    out.playerKeys.add(youTubeShortKey(node))
+                }
+            }
         }
 
         for (i in 0 until node.childCount) {
@@ -371,6 +386,22 @@ class ReelBlockerService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             val found = findFacebookAuthor(child, depth + 1)
+            child.recycle()
+            if (found != null) return found
+        }
+        return null
+    }
+
+    /** Key for a YouTube Shorts page: its channel, from the "Subscribe to @…" button. */
+    private fun youTubeShortKey(page: AccessibilityNodeInfo): String =
+        "yt:" + (findYouTubeChannel(page, 0) ?: "?")
+
+    private fun findYouTubeChannel(node: AccessibilityNodeInfo, depth: Int): String? {
+        ReelMatcher.youTubeShortChannel(node.contentDescription?.toString())?.let { return it }
+        if (depth >= 20) return null
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findYouTubeChannel(child, depth + 1)
             child.recycle()
             if (found != null) return found
         }
@@ -414,6 +445,7 @@ class ReelBlockerService : AccessibilityService() {
         val isHome: Boolean
         try {
             isHome = when (state.app) {
+                App.YOUTUBE -> false // not limited; see App.limitsFeed
                 App.INSTAGRAM -> isInstagramHomeFeedList(source)
                 // The feed list itself must be on screen (the other tabs' pages
                 // stay in the tree off-screen) and Home the selected tab, which
@@ -729,6 +761,7 @@ class ReelBlockerService : AccessibilityService() {
         val isHome = when (app) {
             App.INSTAGRAM -> ReelMatcher.isHomeTabNode(desc, node.viewIdResourceName)
             App.FACEBOOK -> ReelMatcher.isFacebookHomeTab(desc)
+            App.YOUTUBE -> desc == "Home"
         }
         if (isHome && node.isClickable) return AccessibilityNodeInfo.obtain(node)
 

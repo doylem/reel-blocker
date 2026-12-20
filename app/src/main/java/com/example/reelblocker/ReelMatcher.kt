@@ -52,6 +52,20 @@ object ReelMatcher {
     fun isHomeFeedHeader(description: String?): Boolean =
         description != null && description.equals("Instagram Home Feed", ignoreCase = true)
 
+    // --- YouTube (com.google.android.youtube) --------------------------------
+    // Captured with `uiautomator dump` on a device, Dec 2026, YouTube 21.50.522.
+    // Unlike Instagram and Facebook, YouTube exposes resource IDs.
+
+    /** One page (one Short) in the Shorts player's `reel_recycler`. */
+    fun isYouTubeShortPage(viewId: String?): Boolean =
+        viewId != null && viewId.endsWith(":id/reel_player_page_container")
+
+    private val YT_SUBSCRIBE_REGEX = Regex("^Subscribe to (@.+?)\\.?$")
+
+    /** "Subscribe to @FuncrazeXFusion." -> "@FuncrazeXFusion" (the Short's channel). */
+    fun youTubeShortChannel(description: String?): String? =
+        description?.let { YT_SUBSCRIBE_REGEX.find(it)?.groupValues?.get(1) }
+
     // --- Facebook (com.facebook.katana) --------------------------------------
     // Captured with `uiautomator dump` on a device, Dec 2026, Facebook
     // 591.0.0.12.56. Unlike Instagram, Facebook's bottom tabs do report

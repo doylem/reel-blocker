@@ -147,6 +147,22 @@ class ReelMatcherTest {
         assertNotEquals(ReelMatcher.facebookReelKey(null, "Facts With Douglas"), ReelMatcher.facebookReelKey(null, "CrimsonX"))
     }
 
+    // --- YouTube, captured from a device ---
+
+    @Test
+    fun `recognizes a youtube shorts page by resource id`() {
+        assertTrue(ReelMatcher.isYouTubeShortPage("com.google.android.youtube:id/reel_player_page_container"))
+        assertFalse(ReelMatcher.isYouTubeShortPage("com.google.android.youtube:id/reel_recycler"))
+        assertFalse(ReelMatcher.isYouTubeShortPage("com.google.android.youtube:id/reel_player_page_content"))
+        assertFalse(ReelMatcher.isYouTubeShortPage(null))
+    }
+
+    @Test
+    fun `reads the youtube shorts channel`() {
+        assertEquals("@FuncrazeXFusion", ReelMatcher.youTubeShortChannel("Subscribe to @FuncrazeXFusion."))
+        assertNull(ReelMatcher.youTubeShortChannel("Share this video"))
+    }
+
     @Test
     fun `instagram player matcher ignores facebook labels`() {
         assertFalse(ReelMatcher.isReelPlayerDescription("Reel"))

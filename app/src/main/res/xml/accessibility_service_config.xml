@@ -5,5 +5,5 @@
     android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
     android:notificationTimeout="0"
-    android:packageNames="com.instagram.android,com.facebook.katana"
+    android:packageNames="com.instagram.android,com.facebook.katana,com.google.android.youtube"
     android:description="@string/accessibility_service_description" />
