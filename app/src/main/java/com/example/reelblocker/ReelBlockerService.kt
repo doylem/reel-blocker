@@ -85,6 +85,7 @@ class ReelBlockerService : AccessibilityService() {
         private const val PREF_DATE = "date"
         private const val FOREGROUND_POLL_MS = 1_000L
         private const val HOME_DOUBLE_TAP_GAP_MS = 150L
+        private const val TAB_REVEAL_WAIT_MS = 400L
         // After a modal's OK, ignore the feed while the app scrolls to the top
         // (soft) or closes (final), so that movement isn't measured.
         private const val AFTER_OK_GRACE_MS = 2_000L
@@ -477,8 +478,7 @@ class ReelBlockerService : AccessibilityService() {
                 Log.d(FEED_TAG, "${state.app.name}: OK (soft): double-tapping Home, stage now ${state.limiter.stage}")
                 // Posted, so the overlay is gone before the (slower) tree walk.
                 // Both apps treat a second tap on Home as scroll to top.
-                handler.post { tapHomeTab(state.app) }
-                handler.postDelayed({ tapHomeTab(state.app) }, HOME_DOUBLE_TAP_GAP_MS)
+                handler.post { doubleTapHome(state.app, revealIfHidden = true) }
             }
             FeedLimiter.Modal.FINAL -> {
                 Log.d(FEED_TAG, "${state.app.name}: OK (final): going to Android home screen")
@@ -487,15 +487,68 @@ class ReelBlockerService : AccessibilityService() {
         }
     }
 
-    private fun tapHomeTab(app: App) {
-        val root = findAppRoot(app) ?: return
+    /**
+     * Taps the Home tab twice, [HOME_DOUBLE_TAP_GAP_MS] apart. Facebook takes
+     * its tab bar out of the tree entirely while you're scrolled down (seen on
+     * device), so if there's no Home tab, nudge the feed back one step, which
+     * makes the bar reappear, and try once more.
+     */
+    private fun doubleTapHome(app: App, revealIfHidden: Boolean) {
+        if (tapHomeTab(app)) {
+            handler.postDelayed({ tapHomeTab(app) }, HOME_DOUBLE_TAP_GAP_MS)
+            return
+        }
+        if (!revealIfHidden) {
+            Log.d(FEED_TAG, "${app.name}: no Home tab to tap")
+            return
+        }
+        Log.d(FEED_TAG, "${app.name}: Home tab hidden — scrolling back to reveal it")
+        scrollFeedBack(app)
+        handler.postDelayed({ doubleTapHome(app, revealIfHidden = false) }, TAB_REVEAL_WAIT_MS)
+    }
+
+    /** Clicks the app's Home tab. Returns false if it isn't in the tree. */
+    private fun tapHomeTab(app: App): Boolean {
+        val root = findAppRoot(app) ?: return false
         try {
-            val home = findHomeTabNode(app, root) ?: return
+            val home = findHomeTabNode(app, root) ?: return false
             home.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             home.recycle()
+            return true
         } finally {
             root.recycle()
         }
+    }
+
+    /** One ACTION_SCROLL_BACKWARD on the feed: the deepest visible scrollable list at least half the window tall. */
+    private fun scrollFeedBack(app: App) {
+        val root = findAppRoot(app) ?: return
+        try {
+            val list = findDeepestTallScrollable(root, windowHeight(root), 0) ?: return
+            list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            list.recycle()
+        } finally {
+            root.recycle()
+        }
+    }
+
+    private fun findDeepestTallScrollable(
+        node: AccessibilityNodeInfo,
+        windowHeightPx: Int,
+        depth: Int,
+    ): AccessibilityNodeInfo? {
+        if (depth > 50) return null
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findDeepestTallScrollable(child, windowHeightPx, depth + 1)
+            child.recycle()
+            if (found != null) return found
+        }
+        if (node.isScrollable && node.isVisibleToUser) {
+            val r = Rect().also { node.getBoundsInScreen(it) }
+            if (FeedLimiter.isMainFeedList(r.height(), windowHeightPx)) return AccessibilityNodeInfo.obtain(node)
+        }
+        return null
     }
 
     /**
