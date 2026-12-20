@@ -47,6 +47,28 @@ object ReelMatcher {
     fun isYouTubeShortPage(viewId: String?): Boolean =
         viewId != null && viewId.endsWith(":id/reel_player_page_container")
 
+    private val YT_BOTTOM_TABS = setOf("Home", "Shorts", "Create", "Subscriptions", "You")
+
+    /**
+     * Name of a YouTube bottom-nav tab ("Home", "Shorts", …), or null. The
+     * chips along the top of Home ("Home", "Subs", "Music", …) are also
+     * labelled "Home" etc. and report isSelected, so they're excluded by
+     * their view ID.
+     */
+    fun youTubeBottomTabName(description: String?, viewId: String?): String? {
+        if (description == null || description !in YT_BOTTOM_TABS) return null
+        if (viewId != null && viewId.endsWith(":id/tabs_bar_text_tab_view")) return null
+        return description
+    }
+
+    /**
+     * YouTube's Home feed list: `results` inside the Home `view_pager` (whose
+     * pages are the chips along the top: Home, Subs, Music, …).
+     */
+    fun isYouTubeHomeFeedList(viewId: String?, parentViewId: String?): Boolean =
+        viewId != null && viewId.endsWith(":id/results") &&
+            parentViewId != null && parentViewId.endsWith(":id/view_pager")
+
     // --- Facebook (com.facebook.katana) --------------------------------------
     // Captured with `uiautomator dump` on a device, Dec 2026, Facebook
     // 591.0.0.12.56. Unlike Instagram, Facebook's bottom tabs do report

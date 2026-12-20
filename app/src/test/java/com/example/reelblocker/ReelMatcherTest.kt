@@ -147,6 +147,32 @@ class ReelMatcherTest {
     }
 
     @Test
+    fun `reads youtube bottom tabs but not the home chips`() {
+        assertEquals("Home", ReelMatcher.youTubeBottomTabName("Home", null))
+        assertEquals("Shorts", ReelMatcher.youTubeBottomTabName("Shorts", null))
+        assertNull(ReelMatcher.youTubeBottomTabName("Home", "com.google.android.youtube:id/tabs_bar_text_tab_view"))
+        assertNull(ReelMatcher.youTubeBottomTabName("Music", null))
+        assertNull(ReelMatcher.youTubeBottomTabName(null, null))
+    }
+
+    @Test
+    fun `recognizes the youtube home feed list`() {
+        assertTrue(
+            ReelMatcher.isYouTubeHomeFeedList(
+                "com.google.android.youtube:id/results",
+                "com.google.android.youtube:id/view_pager"
+            )
+        )
+        assertFalse(ReelMatcher.isYouTubeHomeFeedList("com.google.android.youtube:id/results", null))
+        assertFalse(
+            ReelMatcher.isYouTubeHomeFeedList(
+                "com.google.android.youtube:id/reel_recycler",
+                "com.google.android.youtube:id/view_pager"
+            )
+        )
+    }
+
+    @Test
     fun `instagram player matcher ignores facebook labels`() {
         assertFalse(ReelMatcher.isReelPlayerDescription("Reel"))
     }

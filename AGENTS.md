@@ -10,9 +10,8 @@ those apps' on-screen accessibility trees. In the immersive Reels player it allo
 **one reel** (e.g. one a friend sent), and the moment you move on to a
 second it bounces you out: it taps the app's Home tab if the bottom nav is
 on screen, otherwise it uses system Back (which returns a reel opened from
-DMs or the feed to where it came from). On Instagram and Facebook it also
-limits Home feed scrolling, with a separate daily budget per app (see
-below). YouTube's feed isn't limited (`App.limitsFeed = false`).
+DMs or the feed to where it came from). It also limits Home feed
+scrolling, with a separate daily budget per app (see below).
 
 Per-app logic lives in `ReelBlockerService` behind the `App` enum
 (`INSTAGRAM`, `FACEBOOK`, `YOUTUBE`), each with its own `AppState` (its own
@@ -203,8 +202,8 @@ Instagram:
 
 ### YouTube
 
-Captured on device, Dec 2026, YouTube 21.50.522. Only Shorts are limited;
-normal videos and the Home feed aren't.
+Captured on device, Dec 2026, YouTube 21.50.522. Shorts and the Home feed
+are limited; normal videos aren't.
 
 - **YouTube exposes resource IDs**, unlike the other two. Each Short is a
   `reel_player_page_container` page in the `reel_recycler` pager
@@ -221,8 +220,16 @@ normal videos and the Home feed aren't.
 - Like Facebook, **YouTube's pager snaps to the next Short on a short drag**
   (a ~400 px drag was followed by a 1190 px snap on device), so a nudge is a
   second Short.
-- Tabs report `isSelected` (`Home`, `Shorts`, `Create`, `You`). The bounce
+- Tabs report `isSelected` (`Home`, `Shorts`, `Create`, `You`;
+  `ReelMatcher.youTubeBottomTabName`). The chips along the top of Home
+  ("Home", "Music", …) also report `isSelected` and one is labelled "Home",
+  so they're excluded by their ID (`tabs_bar_text_tab_view`). The bounce
   taps the `Home` tab, or uses Back if the tab bar isn't on screen.
+- **Home feed** (own budget, prefs `feed_limit_youtube`): a visible scrolled
+  `results` list whose parent is `view_pager`, while Home is the selected
+  bottom tab (`ReelMatcher.isYouTubeHomeFeedList`, remembered in
+  `AppState.selectedTab` like Facebook's). That keeps out Subscriptions,
+  You and the watch page.
 
 ## Build / CI / release pipeline
 

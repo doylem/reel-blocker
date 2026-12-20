@@ -44,8 +44,7 @@ class ReelBlockerService : AccessibilityService() {
         // "feed_limit" predates Facebook support; kept so Instagram's stage survives the update.
         INSTAGRAM("com.instagram.android", "feed_limit", limitsFeed = true),
         FACEBOOK("com.facebook.katana", "feed_limit_facebook", limitsFeed = true),
-        // Normal YouTube videos and the Home feed are fine; only Shorts are limited.
-        YOUTUBE("com.google.android.youtube", "feed_limit_youtube", limitsFeed = false);
+        YOUTUBE("com.google.android.youtube", "feed_limit_youtube", limitsFeed = true);
 
         companion object {
             fun of(pkg: CharSequence?): App? = values().firstOrNull { it.pkg == pkg }
@@ -61,11 +60,11 @@ class ReelBlockerService : AccessibilityService() {
         var scanPending = false
 
         /**
-         * Facebook only: the last bottom tab seen as selected. The tab bar
-         * hides while you scroll, so this is remembered between scans rather
-         * than re-read each time.
+         * Facebook and YouTube: the last bottom tab seen as selected. Facebook's
+         * tab bar hides while you scroll, so this is remembered between scans
+         * rather than re-read each time.
          */
-        var facebookTab: String? = null
+        var selectedTab: String? = null
     }
 
     companion object {
@@ -247,8 +246,8 @@ class ReelBlockerService : AccessibilityService() {
     /** What one full-tree walk found. */
     private class ScanResult {
         val playerKeys = HashSet<String>()
-        /** Facebook only: the selected bottom tab, if the tab bar is in the tree. */
-        var facebookTab: String? = null
+        /** Facebook and YouTube: the selected bottom tab, if the tab bar is in the tree. */
+        var selectedTab: String? = null
     }
 
     /** Full-tree pass: optional debug dump, then the one-reel check. */
@@ -269,15 +268,13 @@ class ReelBlockerService : AccessibilityService() {
             val result = ScanResult()
             scanTree(state.app, root, result, windowHeight(root))
 
-            if (state.app == App.FACEBOOK) {
-                if (result.facebookTab != null && result.facebookTab != state.facebookTab) {
-                    Log.d(TAG, "FACEBOOK: selected tab ${result.facebookTab}")
-                    state.facebookTab = result.facebookTab
-                }
-                // Facebook labels inline Home-feed videos "Reel" too. Those are
-                // feed content, measured by the scroll limit, not the player.
-                if (state.facebookTab == "Home") result.playerKeys.clear()
+            if (result.selectedTab != null && result.selectedTab != state.selectedTab) {
+                Log.d(TAG, "${state.app.name}: selected tab ${result.selectedTab}")
+                state.selectedTab = result.selectedTab
             }
+            // Facebook labels inline Home-feed videos "Reel" too. Those are
+            // feed content, measured by the scroll limit, not the player.
+            if (state.app == App.FACEBOOK && state.selectedTab == "Home") result.playerKeys.clear()
 
             val keys = result.playerKeys
             state.reelsPlayerVisible = keys.isNotEmpty()
@@ -334,7 +331,7 @@ class ReelBlockerService : AccessibilityService() {
                 }
             }
             App.FACEBOOK -> {
-                if (node.isSelected) ReelMatcher.facebookTabName(desc)?.let { out.facebookTab = it }
+                if (node.isSelected) ReelMatcher.facebookTabName(desc)?.let { out.selectedTab = it }
                 if (ReelMatcher.isFacebookReelVideo(desc) && node.isVisibleToUser &&
                     fillsEnough(node, windowHeightPx)
                 ) {
@@ -342,6 +339,9 @@ class ReelBlockerService : AccessibilityService() {
                 }
             }
             App.YOUTUBE -> {
+                if (node.isSelected) {
+                    ReelMatcher.youTubeBottomTabName(desc, node.viewIdResourceName)?.let { out.selectedTab = it }
+                }
                 // One fixed key: it only says "the Shorts player is up". Moving to
                 // another Short is caught by the pager scroll check instead
                 // (see ReelMatcher.isYouTubeShortPage for why).
@@ -428,12 +428,15 @@ class ReelBlockerService : AccessibilityService() {
         val isHome: Boolean
         try {
             isHome = when (state.app) {
-                App.YOUTUBE -> false // not limited; see App.limitsFeed
+                // The Home tab's `results` list, on screen, with Home selected.
+                // Keeps out the Subscriptions/You tabs and the watch page.
+                App.YOUTUBE -> source.isVisibleToUser && state.selectedTab == "Home" &&
+                    isYouTubeHomeFeedList(source)
                 App.INSTAGRAM -> isInstagramHomeFeedList(source)
                 // The feed list itself must be on screen (the other tabs' pages
                 // stay in the tree off-screen) and Home the selected tab, which
                 // keeps Marketplace, Reels etc. out.
-                App.FACEBOOK -> source.isVisibleToUser && state.facebookTab == "Home"
+                App.FACEBOOK -> source.isVisibleToUser && state.selectedTab == "Home"
             }
             source.getBoundsInScreen(listBounds)
         } finally {
@@ -564,6 +567,16 @@ class ReelBlockerService : AccessibilityService() {
             if (FeedLimiter.isMainFeedList(r.height(), windowHeightPx)) return AccessibilityNodeInfo.obtain(node)
         }
         return null
+    }
+
+    /** YouTube: true if [list] is the Home tab's `results` feed (see [ReelMatcher.isYouTubeHomeFeedList]). */
+    private fun isYouTubeHomeFeedList(list: AccessibilityNodeInfo): Boolean {
+        val parent = list.parent ?: return false
+        try {
+            return ReelMatcher.isYouTubeHomeFeedList(list.viewIdResourceName, parent.viewIdResourceName)
+        } finally {
+            parent.recycle()
+        }
     }
 
     /**
@@ -744,7 +757,7 @@ class ReelBlockerService : AccessibilityService() {
         val isHome = when (app) {
             App.INSTAGRAM -> ReelMatcher.isHomeTabNode(desc, node.viewIdResourceName)
             App.FACEBOOK -> ReelMatcher.isFacebookHomeTab(desc)
-            App.YOUTUBE -> desc == "Home"
+            App.YOUTUBE -> ReelMatcher.youTubeBottomTabName(desc, node.viewIdResourceName) == "Home"
         }
         if (isHome && node.isClickable) return AccessibilityNodeInfo.obtain(node)
 
