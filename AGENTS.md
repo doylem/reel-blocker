@@ -2,14 +2,19 @@
 
 ## What this is
 
-A tiny Android app that blocks Instagram Reels while leaving feed/DMs
-usable. It's an `AccessibilityService`, scoped to `com.instagram.android`
-only, that watches Instagram's on-screen accessibility tree. In the
-immersive Reels player it allows **one reel** (e.g. one a friend sent), and
-the moment you move on to a second it bounces you out: it taps Instagram's
-Home tab if the bottom nav is on screen, otherwise it uses system Back
-(which returns a reel opened from DMs to the chat). It also limits Home feed
-scrolling (see below).
+A tiny Android app that blocks Instagram and Facebook Reels while leaving
+feed/DMs/Marketplace usable. It's an `AccessibilityService`, scoped to
+`com.instagram.android` and `com.facebook.katana` only, that watches those
+apps' on-screen accessibility trees. In the immersive Reels player it allows
+**one reel** (e.g. one a friend sent), and the moment you move on to a
+second it bounces you out: it taps the app's Home tab if the bottom nav is
+on screen, otherwise it uses system Back (which returns a reel opened from
+DMs or the feed to where it came from). It also limits Home feed scrolling,
+with a separate daily budget per app (see below).
+
+Per-app logic lives in `ReelBlockerService` behind the `App` enum
+(`INSTAGRAM`, `FACEBOOK`), each with its own `AppState` (its own
+`FeedLimiter` and `ReelAllowance`). The pure classes are shared.
 
 It's built to require zero local Android tooling: all builds run on GitHub
 Actions, and the only local tools needed are `git` and `adb`. See
@@ -45,7 +50,7 @@ in the tree even while you're on Home — it's just positioned off-screen, not
 destroyed. A pure tree-wide description match will keep finding that stale
 node forever and loop the redirect on every polling cycle (this was observed
 live: the app snapped back to Home once, then kept re-triggering every
-~1.2–2s indefinitely). The fix, in `ReelBlockerService.collectReelPlayerKeys()`,
+~1.2–2s indefinitely). The fix, in `ReelBlockerService.scanTree()`,
 is to additionally require `node.isVisibleToUser` before treating a match as
 real. Any future detection logic must preserve this visibility gate.
 
@@ -57,7 +62,7 @@ real. Any future detection logic must preserve this visibility gate.
   label. Deliberately framework-free so it's unit-testable on the JVM without
   an emulator or Robolectric.
 - `ReelBlockerService.kt` — the `AccessibilityService`. Walks the
-  accessibility tree (`collectReelPlayerKeys`, `findHomeTabNode`), calls into
+  accessibility tree (`scanTree`, `findHomeTabNode`), calls into
   `ReelMatcher` for the actual string matching, and performs the redirect
   (`goHomeOrBack`). Also has an optional full-tree logging mode
   (`DEBUG_DUMP`) and a permanent low-cost "near-miss" log line (any node
@@ -77,8 +82,8 @@ real. Any future detection logic must preserve this visibility gate.
   service is currently enabled) + a button that opens Accessibility settings
   directly.
 - `app/src/main/res/xml/accessibility_service_config.xml` — service config;
-  `android:packageNames="com.instagram.android"` is what scopes the service
-  to Instagram only. `android:canRetrieveWindowContent="true"` is required
+  `android:packageNames="com.instagram.android,com.facebook.katana"`
+  (comma-separated) is what scopes the service to those two apps. `android:canRetrieveWindowContent="true"` is required
   for tree inspection.
 - `app/src/test/.../ReelMatcherTest.kt` / `FeedLimiterTest.kt` /
   `ReelAllowanceTest.kt` — JUnit unit tests for the three pure classes.
@@ -90,7 +95,7 @@ real. Any future detection logic must preserve this visibility gate.
 immersive player. One reel is allowed per visit to the player; a second
 one bounces you out. A "second reel" is either of:
 
-- **a new player label:** `collectReelPlayerKeys` returns the labels of every
+- **a new player label:** `scanTree` returns the labels of every
   *visible* player node whose on-screen part fills at least 40% of the window
   (`ReelAllowance.fillsEnoughOfScreen`). Mid-swipe, both reels pass that
   bar near the halfway point. Without it, a small nudge that showed the next
@@ -161,6 +166,37 @@ detection, no per-item keys. See README for the user-facing description.
   `dy`/`scrollY`/`from`/`to`/`items`, which is what to check if distances
   look wrong on a new Instagram build.
 
+### Facebook
+
+Captured on device, Dec 2026, Facebook 591.0.0.12.56. Where it differs from
+Instagram:
+
+- **Tabs report `isSelected`** (`"Home, tab 1 of 6"`, `"Reels, tab 2 of 6"`,
+  …; `ReelMatcher.facebookTabName`). The Home feed is any visible scrolled
+  list that's at least half the window, while Home is the selected tab. That
+  keeps Marketplace out. Facebook **removes the tab bar from the tree** while
+  you're scrolled down, so the last tab seen selected is remembered
+  (`AppState.facebookTab`) rather than re-read each scan.
+- **The Reels player's video node is labelled just `"Reel"`**, the same for
+  every reel. The per-reel key comes from the item: its caption (the label
+  on the `"Reel"` node's parent) or, if there's none, the author from the
+  `"View <author>'s reels"` button (`ReelMatcher.facebookReelKey`). Not
+  both: the author loads a moment after the caption, and a two-part key made
+  one reel look like two.
+- **Inline Home feed videos are also labelled `"Reel"`**, so player keys are
+  ignored while Home is the selected tab. A reel opened from the feed's
+  Reels carousel still counts (verified on device). Facebook doesn't report
+  Home as selected there.
+- **Facebook's pager advances on a short drag** (a slow ~370 px drag moved
+  to the next reel on device, where Instagram snapped back). So a nudge on
+  Facebook really is a second reel, and bouncing is correct.
+- **Soft OK:** the double tap on Home first needs the tab bar back. If the
+  Home tab isn't in the tree, the service does one `ACTION_SCROLL_BACKWARD`
+  on the feed to make the bar reappear, then taps (`doubleTapHome`).
+- The pager is 1955 of 2340 px (83.5%), so it passes `isReelPager`'s 80%.
+- Reels shared in Messenger open in the Messenger app
+  (`com.facebook.orca`), which isn't covered.
+
 ## Build / CI / release pipeline
 
 - **Build:** GitHub Actions (`.github/workflows/build.yml`), triggered on
@@ -192,7 +228,7 @@ detection, no per-item keys. See README for the user-facing description.
 
 Unit tests cover `ReelMatcher` (string matching), `FeedLimiter` (the ladder
 and scroll-distance tracking) and `ReelAllowance` (one reel at a time). The
-accessibility-tree-walking code in `ReelBlockerService` (`collectReelPlayerKeys`,
+accessibility-tree-walking code in `ReelBlockerService` (`scanTree`,
 `findHomeTabNode`, `dumpTree`) depends on `android.view.accessibility.*`
 framework types and is not unit tested; it's exercised by manual on-device
 testing instead (see README's troubleshooting section for the `DEBUG_DUMP`/
@@ -205,13 +241,17 @@ than growing untested logic inside the tree walk.
 - **Block other Instagram surfaces** (e.g. the Explore grid): capture its
   accessibility label via `DEBUG_DUMP`, add a matcher function to
   `ReelMatcher`, cover it with a test, then call it from
-  `collectReelPlayerKeys()`.
-- **Block Reels-equivalent content in other apps** (Facebook, YouTube
-  Shorts): add the target package to
-  `accessibility_service_config.xml`'s `android:packageNames` (colon-
-  separated list) and `INSTAGRAM_PACKAGE`-style checks in
-  `ReelBlockerService`, then add app-specific matchers to `ReelMatcher` (the
-  label wording will differ per app).
+  `scanTree()`.
+- **Add another app** (e.g. YouTube Shorts): add its package to
+  `accessibility_service_config.xml`'s `android:packageNames` (comma-
+  separated), add an entry to the `App` enum in `ReelBlockerService` (with
+  its own prefs name for a separate budget), and fill in the `when (app)`
+  branches: player detection in `scanTree`, the Home feed check in
+  `onFeedEvent`, and the Home tab in `findHomeTabNode`. Capture the labels
+  first (`uiautomator dump` works for screens without playing video; the
+  service's `DEBUG_DUMP` works always and also shows hidden nodes), put the
+  string logic in `ReelMatcher` with tests, and see "Facebook" below for
+  the kind of differences to expect.
 - Whatever you add, preserve the `isVisibleToUser` gate (see "The
   off-screen-node trap" above) — it's easy to reintroduce the redirect loop
   by matching on tree presence alone.

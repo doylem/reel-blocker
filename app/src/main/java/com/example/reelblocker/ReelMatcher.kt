@@ -81,9 +81,14 @@ object ReelMatcher {
         description?.let { FB_REEL_AUTHOR_REGEX.find(it)?.groupValues?.get(1) }
 
     /**
-     * Per-reel key for a Facebook reel, from the item's caption (the label on
-     * the "Reel" node's parent) and author. Either may be missing.
+     * Per-reel key for a Facebook reel: the item's caption (the label on the
+     * "Reel" node's parent), or the author if there's no caption.
+     *
+     * Not both: on device, the author button loaded a moment after the
+     * caption, so one reel briefly had two keys ("caption|" then
+     * "caption|author"), which would count as a second reel and bounce you out
+     * of the first one.
      */
     fun facebookReelKey(caption: String?, author: String?): String =
-        "fb:${caption.orEmpty()}|${author.orEmpty()}"
+        "fb:" + (caption?.takeIf { it.isNotBlank() } ?: author.orEmpty())
 }

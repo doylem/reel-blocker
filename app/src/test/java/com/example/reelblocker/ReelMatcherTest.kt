@@ -133,6 +133,21 @@ class ReelMatcherTest {
     }
 
     @Test
+    fun `facebook reel key is stable while the author loads`() {
+        val caption = "#singer #flstudio #mixingmastering #musicproduction"
+        assertEquals(
+            ReelMatcher.facebookReelKey(caption, null),
+            ReelMatcher.facebookReelKey(caption, "RedBlood Music Production")
+        )
+    }
+
+    @Test
+    fun `facebook reel key falls back to the author without a caption`() {
+        assertEquals(ReelMatcher.facebookReelKey("", "Facts With Douglas"), ReelMatcher.facebookReelKey(null, "Facts With Douglas"))
+        assertNotEquals(ReelMatcher.facebookReelKey(null, "Facts With Douglas"), ReelMatcher.facebookReelKey(null, "CrimsonX"))
+    }
+
+    @Test
     fun `instagram player matcher ignores facebook labels`() {
         assertFalse(ReelMatcher.isReelPlayerDescription("Reel"))
     }

@@ -11,10 +11,10 @@
 
 </div>
 
-Feed, Stories, DMs, and posting all work exactly as normal. You can watch
-one reel (say, one a friend sent you), but the moment you swipe on to a
-second, you're bounced out: back to the chat if you opened it from DMs,
-otherwise to your Home tab. No
+Works on **Instagram** and **Facebook**. Feed, Stories, DMs, Marketplace and
+posting all work exactly as normal. You can watch one reel (say, one a friend
+sent you), but the moment you swipe on to a second, you're bounced out: back
+to wherever you opened it from (a chat, the feed), or to your Home tab. No
 subscription, no account, no ads, no analytics, and no network permission —
 the app doesn't even request internet access.
 
@@ -47,7 +47,8 @@ below instead.
 ## Home feed scroll limit
 
 The Home feed never ends. The app gives you a daily scroll allowance,
-measured in screen lengths, that shrinks each time you use it up:
+measured in screen lengths, that shrinks each time you use it up. Instagram
+and Facebook each have their own allowance:
 
 | Stage | Home feed scroll allowed | When exceeded |
 |-------|-------------------------|---------------|
@@ -68,7 +69,8 @@ measured in screen lengths, that shrinks each time you use it up:
 Debug builds accept these `adb` broadcasts for testing:
 
 ```
-adb shell am broadcast -a com.example.reelblocker.DEBUG_RESET              # back to stage 0
+adb shell am broadcast -a com.example.reelblocker.DEBUG_RESET              # both apps back to stage 0
+adb shell am broadcast -a com.example.reelblocker.DEBUG_RESET --es app facebook   # just one app
 adb shell am broadcast -a com.example.reelblocker.DEBUG_SET_STAGE --ei stage 2
 adb shell am broadcast -a com.example.reelblocker.DEBUG_ROLL_DATE          # pretend it's a new day
 adb shell am broadcast -a com.example.reelblocker.DEBUG_DUMP --ez on true  # full tree dump on/off
