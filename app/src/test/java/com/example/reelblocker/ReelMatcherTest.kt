@@ -48,17 +48,6 @@ class ReelMatcherTest {
     }
 
     @Test
-    fun `recognizes reel view id keywords case-insensitively`() {
-        assertTrue(ReelMatcher.isReelViewId("com.instagram.android:id/clips_viewer_container"))
-        assertTrue(ReelMatcher.isReelViewId("REELS_TRAY_root"))
-    }
-
-    @Test
-    fun `does not recognize unrelated view ids`() {
-        assertFalse(ReelMatcher.isReelViewId("com.instagram.android:id/feed_tab"))
-    }
-
-    @Test
     fun `recognizes the Home tab by its content description`() {
         assertTrue(ReelMatcher.isHomeTabNode("Home", null))
         assertTrue(ReelMatcher.isHomeTabNode("home", null))
@@ -155,6 +144,15 @@ class ReelMatcherTest {
         assertFalse(ReelMatcher.isYouTubeShortPage("com.google.android.youtube:id/reel_recycler"))
         assertFalse(ReelMatcher.isYouTubeShortPage("com.google.android.youtube:id/reel_player_page_content"))
         assertFalse(ReelMatcher.isYouTubeShortPage(null))
+    }
+
+    @Test
+    fun `recognizes the youtube shorts channel and title line`() {
+        assertTrue(ReelMatcher.isYouTubeShortTitle("@FuncrazeXFusion Ranking the Best Mentalist Edits PART 3 🥶🔥#thementalistedit"))
+        assertFalse(ReelMatcher.isYouTubeShortTitle("@FuncrazeXFusion"))
+        assertFalse(ReelMatcher.isYouTubeShortTitle("Subscribe to @FuncrazeXFusion."))
+        assertFalse(ReelMatcher.isYouTubeShortTitle("Share this video"))
+        assertFalse(ReelMatcher.isYouTubeShortTitle(null))
     }
 
     @Test

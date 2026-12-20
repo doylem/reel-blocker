@@ -331,11 +331,6 @@ class ReelBlockerService : AccessibilityService() {
                 ) {
                     out.playerKeys.add(desc)
                 }
-                // Kept as a harmless fallback in case a future Instagram build
-                // re-exposes resource IDs to the accessibility tree.
-                node.viewIdResourceName?.let { id ->
-                    if (ReelMatcher.isReelViewId(id) && node.isVisibleToUser) out.playerKeys.add("id:$id")
-                }
             }
             App.FACEBOOK -> {
                 if (node.isSelected) ReelMatcher.facebookTabName(desc)?.let { out.facebookTab = it }
@@ -392,16 +387,22 @@ class ReelBlockerService : AccessibilityService() {
         return null
     }
 
-    /** Key for a YouTube Shorts page: its channel, from the "Subscribe to @…" button. */
-    private fun youTubeShortKey(page: AccessibilityNodeInfo): String =
-        "yt:" + (findYouTubeChannel(page, 0) ?: "?")
+    /**
+     * Key for a YouTube Shorts page: its "@channel title" line, or just the
+     * channel (from "Subscribe to @…") if there's no title line.
+     */
+    private fun youTubeShortKey(page: AccessibilityNodeInfo): String {
+        findInTree(page, 0) { d -> d.takeIf { ReelMatcher.isYouTubeShortTitle(it) } }?.let { return "yt:$it" }
+        return "yt:" + (findInTree(page, 0) { ReelMatcher.youTubeShortChannel(it) } ?: "?")
+    }
 
-    private fun findYouTubeChannel(node: AccessibilityNodeInfo, depth: Int): String? {
-        ReelMatcher.youTubeShortChannel(node.contentDescription?.toString())?.let { return it }
+    /** First non-null [pick] over the content descriptions in [node]'s subtree. */
+    private fun findInTree(node: AccessibilityNodeInfo, depth: Int, pick: (String) -> String?): String? {
+        node.contentDescription?.toString()?.let { d -> pick(d)?.let { return it } }
         if (depth >= 20) return null
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = findYouTubeChannel(child, depth + 1)
+            val found = findInTree(child, depth + 1, pick)
             child.recycle()
             if (found != null) return found
         }

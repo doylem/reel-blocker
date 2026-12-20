@@ -7,20 +7,6 @@ package com.example.reelblocker
  */
 object ReelMatcher {
 
-    // Instagram calls Reels "Clips" internally in a lot of its own code/IDs, so we
-    // match on both terms to be resilient to naming drift. Kept only as a fallback in
-    // case a future Instagram build re-exposes resource IDs to the accessibility tree
-    // (a real device capture confirmed it currently exposes none at all).
-    private val REEL_VIEW_ID_KEYWORDS = listOf(
-        "clips_tab",
-        "clips_viewer",
-        "clips_swipe",
-        "clips_bottom_tab",
-        "reel_viewer",
-        "reels_tray",
-        "reel_player"
-    )
-
     /**
      * Matches: "Reel by shahin_doors. Double tap to play or pause."
      * Excludes: "Suggested Reel by Daily Brief Global, ..." (an inline Home-feed card,
@@ -31,10 +17,6 @@ object ReelMatcher {
             desc.contains("Double tap to play or pause", ignoreCase = true)
     }
 
-    /** Fallback view-ID match, see [REEL_VIEW_ID_KEYWORDS]. */
-    fun isReelViewId(viewId: String): Boolean {
-        return REEL_VIEW_ID_KEYWORDS.any { viewId.contains(it, ignoreCase = true) }
-    }
 
     /** Identifies Instagram's bottom-nav Home tab, by label or (fallback) view ID. */
     fun isHomeTabNode(description: String?, viewId: String?): Boolean {
@@ -61,6 +43,16 @@ object ReelMatcher {
         viewId != null && viewId.endsWith(":id/reel_player_page_container")
 
     private val YT_SUBSCRIBE_REGEX = Regex("^Subscribe to (@.+?)\\.?$")
+
+    private val YT_TITLE_REGEX = Regex("^@\\S+\\s+\\S")
+
+    /**
+     * The label each Shorts page gives its channel-and-title line, e.g.
+     * "@FuncrazeXFusion Ranking the Best Mentalist Edits PART 3 🥶🔥#…".
+     * Distinct per Short, so it's the preferred key.
+     */
+    fun isYouTubeShortTitle(description: String?): Boolean =
+        description != null && YT_TITLE_REGEX.containsMatchIn(description)
 
     /** "Subscribe to @FuncrazeXFusion." -> "@FuncrazeXFusion" (the Short's channel). */
     fun youTubeShortChannel(description: String?): String? =
