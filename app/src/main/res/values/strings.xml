@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Reel Blocker</string>
-    <string name="accessibility_service_description">Watches only Instagram\'s screen. It lets you watch one reel at a time and bounces you out of the Reels player when you swipe to the next one, and it limits how far you can scroll the Home feed each day. Nothing is read, stored, or sent anywhere — it never looks at any other app.</string>
+    <string name="accessibility_service_description">Watches only Instagram\'s and Facebook\'s screens. In each, it lets you watch one reel at a time and bounces you out of the Reels player when you swipe to the next one, and it limits how far you can scroll the Home feed each day. Nothing is read, stored, or sent anywhere — it never looks at any other app.</string>
 
     <!-- Home feed reel limit modals -->
     <string name="modal_soft_title">Hey, let\'s get back to what matters.</string>

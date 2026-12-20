@@ -137,12 +137,12 @@ class FeedLimiter(
     }
 
     /**
-     * Instagram left the foreground. Clears the session and drops any modal,
+     * The app (Instagram or Facebook) left the foreground. Clears the session and drops any modal,
      * treating it as acknowledged. For the soft modal that means the stage
      * still advances; otherwise leaving Instagram would be a way to dodge the
      * modal and get a fresh allowance at the same stage.
      */
-    fun onInstagramLeft(): Modal? {
+    fun onAppLeft(): Modal? {
         if (modalShowing != null) return onModalOk()
         resetSession()
         return null

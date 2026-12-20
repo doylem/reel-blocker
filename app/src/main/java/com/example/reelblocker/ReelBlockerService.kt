@@ -19,55 +19,80 @@ import android.widget.Toast
 import java.time.LocalDate
 
 /**
- * Watches Instagram's screen (and ONLY Instagram's — see accessibility_service_config.xml)
- * for the accessibility label Instagram attaches to the immersive Reels player
- * (e.g. "Reel by someuser. Double tap to play or pause."), and switches back to
- * the Home tab whenever it spots one.
+ * Watches Instagram's and Facebook's screens (and only theirs — see
+ * accessibility_service_config.xml). In each app:
  *
- * NOTE: this was confirmed against a real device capture — Instagram does not
- * expose resource IDs (viewIdResourceName) to the accessibility tree at all, so
- * detection deliberately keys off content-description text instead. If this
- * stops working after an Instagram update, capture a fresh `adb logcat -s
- * ReelBlockerDump:D` dump (flip DEBUG_DUMP to true below) while Reels is open,
- * find the new label pattern, and update [ReelMatcher.isReelPlayerDescription].
+ * - the immersive Reels player allows one reel per visit; moving on to a
+ *   second bounces you out ([ReelAllowance]);
+ * - Home feed scrolling has a shrinking daily allowance, enforced with a
+ *   full-screen modal ([FeedLimiter], [FeedModalOverlay]). Each app has its
+ *   own budget.
+ *
+ * Neither app exposes resource IDs to the accessibility tree, so detection
+ * keys off content descriptions captured from a real device (see
+ * [ReelMatcher]). If an app update breaks detection, turn the tree dump on
+ * (`adb shell am broadcast -a com.example.reelblocker.DEBUG_DUMP --ez on true`)
+ * and read `adb logcat -s ReelBlockerDump:D`.
  */
 class ReelBlockerService : AccessibilityService() {
+
+    /** The apps this service handles. Each has its own budget and state. */
+    private enum class App(val pkg: String, val prefsName: String) {
+        // "feed_limit" predates Facebook support; kept so Instagram's stage survives the update.
+        INSTAGRAM("com.instagram.android", "feed_limit"),
+        FACEBOOK("com.facebook.katana", "feed_limit_facebook");
+
+        companion object {
+            fun of(pkg: CharSequence?): App? = values().firstOrNull { it.pkg == pkg }
+        }
+    }
+
+    /** Per-app runtime state. */
+    private class AppState(val app: App, val limiter: FeedLimiter) {
+        val reelAllowance = ReelAllowance(allowedReels = 1)
+        var reelsPlayerVisible = false
+        var onHomeFeed = false
+        var lastScanTime = 0L
+        var scanPending = false
+
+        /**
+         * Facebook only: the last bottom tab seen as selected. The tab bar
+         * hides while you scroll, so this is remembered between scans rather
+         * than re-read each time.
+         */
+        var facebookTab: String? = null
+    }
 
     companion object {
         private const val TAG = "ReelBlocker"
         private const val DUMP_TAG = "ReelBlockerDump"
         private const val CLIP_TAG = "ReelBlockerClip"
         private const val FEED_TAG = "ReelBlockerFeed"
-        private const val INSTAGRAM_PACKAGE = "com.instagram.android"
 
         private const val COOLDOWN_MS = 1_200L
-        // Minimum gap between full-tree Reels scans (what notificationTimeout
-        // used to provide before it was set to 0 for accurate scroll deltas).
+        // Minimum gap between full-tree scans (what notificationTimeout used
+        // to provide before it was set to 0 for accurate scroll deltas).
         private const val SCAN_INTERVAL_MS = 100L
         private const val BACK_RECHECK_MS = 250L
 
-        // Confirmed via a real adb logcat capture: Instagram does NOT expose
-        // viewIdResourceName to the accessibility tree at all (every node came
-        // back null). Detection instead keys off the accessibility label
-        // Instagram attaches to the immersive Reels player for screen-reader
-        // users — see ReelMatcher.isReelPlayerDescription().
         // Compile-time default; debug builds can also flip it at runtime with
         //   adb shell am broadcast -a com.example.reelblocker.DEBUG_DUMP --ez on true
         private const val DEBUG_DUMP = false
         private const val DUMP_INTERVAL_MS = 2_000L
 
         // --- Home feed scroll limit ---
-        private const val PREFS = "feed_limit"
         private const val PREF_STAGE = "stage"
         private const val PREF_DATE = "date"
         private const val FOREGROUND_POLL_MS = 1_000L
         private const val HOME_DOUBLE_TAP_GAP_MS = 150L
-        // After a soft OK, ignore the feed while Instagram scrolls to the top and
-        // refreshes, so that jump isn't measured against the new allowance.
+        // After a modal's OK, ignore the feed while the app scrolls to the top
+        // (soft) or closes (final), so that movement isn't measured.
         private const val AFTER_OK_GRACE_MS = 2_000L
 
         // Debug-only broadcasts (registered only in debuggable builds, and only
-        // senders holding android.permission.DUMP — i.e. `adb shell` — can send them).
+        // senders holding android.permission.DUMP — i.e. `adb shell` — can send
+        // them). Optional extra `--es app instagram|facebook`; without it, the
+        // stage actions apply to both apps.
         private const val ACTION_DEBUG_RESET = "com.example.reelblocker.DEBUG_RESET"
         private const val ACTION_DEBUG_SET_STAGE = "com.example.reelblocker.DEBUG_SET_STAGE"
         private const val ACTION_DEBUG_ROLL_DATE = "com.example.reelblocker.DEBUG_ROLL_DATE"
@@ -79,18 +104,15 @@ class ReelBlockerService : AccessibilityService() {
     private var dumpEnabled = DEBUG_DUMP
 
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var limiter: FeedLimiter
+    private lateinit var states: Map<App, AppState>
     private lateinit var modal: FeedModalOverlay
+    /** The app whose modal is on screen, if any. */
+    private var modalOwner: AppState? = null
     private var debugReceiver: BroadcastReceiver? = null
     private var foregroundPollRunning = false
     private var feedPausedUntil = 0L
-    private var lastScanTime = 0L
-    private var scanPending = false
-    private var reelsPlayerVisible = false
-    private val reelAllowance = ReelAllowance(allowedReels = 1)
-    private var onHomeFeed = false
 
-    // --- Auto link-field cleaner (unrelated to Reels detection above) ---
+    // --- Auto link-field cleaner (Instagram only; unrelated to Reels) ---
     // IG's in-app browser "Copy Link" button injects fbclid (and IG's own
     // share flow adds utm_id) onto the URL, which overflows the Stories
     // link-sticker character limit. A clipboard-listener approach was tried
@@ -131,10 +153,11 @@ class ReelBlockerService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        if (event.packageName != INSTAGRAM_PACKAGE) return
+        val app = App.of(event.packageName) ?: return
+        val state = states.getValue(app)
 
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
-            onTextChanged(event)
+            if (app == App.INSTAGRAM) onTextChanged(event)
             return
         }
 
@@ -144,8 +167,8 @@ class ReelBlockerService : AccessibilityService() {
             type != AccessibilityEvent.TYPE_VIEW_SCROLLED
         ) return
 
-        if (limiter.ensureToday()) {
-            Log.d(FEED_TAG, "new day — stage reset to 0")
+        if (state.limiter.ensureToday()) {
+            Log.d(FEED_TAG, "${app.name}: new day — stage reset to 0")
         }
 
         // Nothing to do under a modal, and skipping the tree walks keeps the
@@ -154,33 +177,35 @@ class ReelBlockerService : AccessibilityService() {
 
         // notificationTimeout is 0 so every scroll event (and its scrollDeltaY)
         // arrives; otherwise the system drops intermediate events and the feed
-        // distance undercounts. The full-tree Reels scan is rate-limited here
+        // distance undercounts. The full-tree scan is rate-limited here
         // instead, with a trailing scan so the last change in a burst is never
         // missed.
         val now = System.currentTimeMillis()
-        val sinceScan = now - lastScanTime
+        val sinceScan = now - state.lastScanTime
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || sinceScan >= SCAN_INTERVAL_MS) {
-            scanNow()
-        } else if (!scanPending) {
-            scanPending = true
+            scanNow(state)
+        } else if (!state.scanPending) {
+            state.scanPending = true
             handler.postDelayed({
-                scanPending = false
-                scanNow()
+                state.scanPending = false
+                scanNow(state)
             }, SCAN_INTERVAL_MS - sinceScan)
         }
 
         if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            val root = findInstagramRoot() ?: return
+            val root = findAppRoot(app) ?: return
             try {
-                if (reelsPlayerVisible) onPlayerScrolled(event, root) else onFeedEvent(event, root)
+                if (state.reelsPlayerVisible) onPlayerScrolled(state, event, root) else onFeedEvent(state, event, root)
             } finally {
                 root.recycle()
             }
         }
     }
 
+    // --- Reels player: one reel at a time ---------------------------------------
+
     /** A scroll while the Reels player is up: swiping to the next reel moves the pager. */
-    private fun onPlayerScrolled(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
+    private fun onPlayerScrolled(state: AppState, event: AccessibilityEvent, root: AccessibilityNodeInfo) {
         val source = event.source ?: return
         val listBounds = Rect()
         try {
@@ -192,68 +217,180 @@ class ReelBlockerService : AccessibilityService() {
         val deltaY = if (Build.VERSION.SDK_INT >= 28) event.scrollDeltaY else 0
         Log.d(
             TAG,
-            "player scroll dy=$deltaY from=${event.fromIndex} to=${event.toIndex} " +
+            "${state.app.name}: player scroll dy=$deltaY from=${event.fromIndex} to=${event.toIndex} " +
                 "list=${listBounds.height()} window=${windowBounds.height()}"
         )
-        if (reelAllowance.onPlayerScrolled(deltaY, listBounds.height(), windowBounds.height())) {
-            bounceOutOfReels(root, "pager moved to another reel")
+        if (state.reelAllowance.onPlayerScrolled(deltaY, listBounds.height(), windowBounds.height())) {
+            bounceOutOfReels(state, root, "pager moved to another reel")
         }
     }
 
     /** Leave the Reels player, rate-limited so a slow transition isn't hit twice. */
-    private fun bounceOutOfReels(root: AccessibilityNodeInfo, why: String) {
+    private fun bounceOutOfReels(state: AppState, root: AccessibilityNodeInfo, why: String) {
         val now = System.currentTimeMillis()
         if (now - lastActionTime < COOLDOWN_MS) return
         lastActionTime = now
-        Log.d(TAG, "Second reel ($why) — bouncing out")
-        goHomeOrBack(root)
+        Log.d(TAG, "${state.app.name}: second reel ($why) — bouncing out")
+        goHomeOrBack(state, root)
     }
 
-    /** Full-tree pass: optional debug dump, then the Reels tab redirect. */
-    private fun scanNow() {
-        lastScanTime = System.currentTimeMillis()
-        val root = findInstagramRoot() ?: return
+    /** What one full-tree walk found. */
+    private class ScanResult {
+        val playerKeys = HashSet<String>()
+        /** Facebook only: the selected bottom tab, if the tab bar is in the tree. */
+        var facebookTab: String? = null
+    }
+
+    /** Full-tree pass: optional debug dump, then the one-reel check. */
+    private fun scanNow(state: AppState) {
+        state.lastScanTime = System.currentTimeMillis()
+        val root = findAppRoot(state.app) ?: return
         try {
             if (dumpEnabled) {
                 val now = System.currentTimeMillis()
                 if (now - lastDumpTime > DUMP_INTERVAL_MS) {
                     lastDumpTime = now
-                    Log.d(DUMP_TAG, "===== DUMP START =====")
+                    Log.d(DUMP_TAG, "===== DUMP START (${state.app.name}) =====")
                     dumpTree(root)
                     Log.d(DUMP_TAG, "===== DUMP END =====")
                 }
             }
 
-            val keys = HashSet<String>()
-            collectReelPlayerKeys(root, keys, windowHeight(root))
-            reelsPlayerVisible = keys.isNotEmpty()
+            val result = ScanResult()
+            scanTree(state.app, root, result, windowHeight(root))
 
-            val seenBefore = reelAllowance.reelsSeen
-            val bounce = reelAllowance.onScan(keys, System.currentTimeMillis())
-            if (reelAllowance.reelsSeen != seenBefore && reelAllowance.reelsSeen > 0) {
-                Log.d(TAG, "Reels player: ${reelAllowance.reelsSeen} reel(s) seen, latest=$keys")
+            if (state.app == App.FACEBOOK) {
+                if (result.facebookTab != null && result.facebookTab != state.facebookTab) {
+                    Log.d(TAG, "FACEBOOK: selected tab ${result.facebookTab}")
+                    state.facebookTab = result.facebookTab
+                }
+                // Facebook labels inline Home-feed videos "Reel" too. Those are
+                // feed content, measured by the scroll limit, not the player.
+                if (state.facebookTab == "Home") result.playerKeys.clear()
             }
-            if (bounce) bounceOutOfReels(root, "new label on screen")
+
+            val keys = result.playerKeys
+            state.reelsPlayerVisible = keys.isNotEmpty()
+            val allowance = state.reelAllowance
+            val seenBefore = allowance.reelsSeen
+            val bounce = allowance.onScan(keys, System.currentTimeMillis())
+            if (allowance.reelsSeen != seenBefore && allowance.reelsSeen > 0) {
+                Log.d(TAG, "${state.app.name}: Reels player: ${allowance.reelsSeen} reel(s) seen, latest=$keys")
+            }
+            if (bounce) bounceOutOfReels(state, root, "new reel on screen")
         } finally {
             root.recycle()
         }
     }
 
+    private fun windowHeight(root: AccessibilityNodeInfo): Int =
+        Rect().also { root.getBoundsInScreen(it) }.height()
+
     /**
-     * Instagram's root node. Usually [rootInActiveWindow], but while our own
-     * modal overlay is focused that's our window, so fall back to scanning
-     * the window list for Instagram's application window.
+     * Walks the tree collecting the keys of Reels player nodes that are visible
+     * to the user and fill enough of the screen to count as being watched
+     * ([ReelAllowance.fillsEnoughOfScreen]). Mid-swipe, both reels pass that
+     * bar around the halfway point; a small nudge that shows the next reel's
+     * edge doesn't (that bounced you out in on-device testing). For Facebook
+     * it also records the selected bottom tab.
      */
-    private fun findInstagramRoot(): AccessibilityNodeInfo? {
+    private fun scanTree(
+        app: App,
+        node: AccessibilityNodeInfo,
+        out: ScanResult,
+        windowHeightPx: Int,
+        depth: Int = 0,
+    ) {
+        if (depth > 50) return // guard against pathologically deep trees
+
+        val desc = node.contentDescription?.toString()
+        if (desc != null && desc.contains("reel", ignoreCase = true)) {
+            Log.d(
+                DUMP_TAG,
+                "NEAR-MISS ${app.name} candidate desc=\"$desc\" visible=${node.isVisibleToUser}"
+            )
+        }
+
+        // Every player match is gated on isVisibleToUser: both apps keep the
+        // Reels tab's page alive in the tree, off-screen, after you leave it.
+        // Without the gate it's detected forever (the redirect loop that was
+        // hit and fixed once on Instagram).
+        when (app) {
+            App.INSTAGRAM -> {
+                if (desc != null && ReelMatcher.isReelPlayerDescription(desc) && node.isVisibleToUser &&
+                    fillsEnough(node, windowHeightPx)
+                ) {
+                    out.playerKeys.add(desc)
+                }
+                // Kept as a harmless fallback in case a future Instagram build
+                // re-exposes resource IDs to the accessibility tree.
+                node.viewIdResourceName?.let { id ->
+                    if (ReelMatcher.isReelViewId(id) && node.isVisibleToUser) out.playerKeys.add("id:$id")
+                }
+            }
+            App.FACEBOOK -> {
+                if (node.isSelected) ReelMatcher.facebookTabName(desc)?.let { out.facebookTab = it }
+                if (ReelMatcher.isFacebookReelVideo(desc) && node.isVisibleToUser &&
+                    fillsEnough(node, windowHeightPx)
+                ) {
+                    out.playerKeys.add(facebookReelKey(node))
+                }
+            }
+        }
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            scanTree(app, child, out, windowHeightPx, depth + 1)
+            child.recycle()
+        }
+    }
+
+    private fun fillsEnough(node: AccessibilityNodeInfo, windowHeightPx: Int): Boolean {
+        val r = Rect().also { node.getBoundsInScreen(it) }
+        return ReelAllowance.fillsEnoughOfScreen(r.height(), windowHeightPx)
+    }
+
+    /**
+     * Key for a Facebook "Reel" node: its parent item's label is the caption,
+     * and the item also holds a "View <author>'s reels" button.
+     */
+    private fun facebookReelKey(reelNode: AccessibilityNodeInfo): String {
+        val item = reelNode.parent ?: return ReelMatcher.facebookReelKey(null, null)
+        try {
+            val caption = item.contentDescription?.toString()
+            return ReelMatcher.facebookReelKey(caption, findFacebookAuthor(item, 0))
+        } finally {
+            item.recycle()
+        }
+    }
+
+    private fun findFacebookAuthor(node: AccessibilityNodeInfo, depth: Int): String? {
+        ReelMatcher.facebookReelAuthor(node.contentDescription?.toString())?.let { return it }
+        if (depth >= 12) return null
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findFacebookAuthor(child, depth + 1)
+            child.recycle()
+            if (found != null) return found
+        }
+        return null
+    }
+
+    /**
+     * The app's root node. Usually [rootInActiveWindow], but while our own
+     * modal overlay is focused that's our window, so fall back to scanning the
+     * window list for the app's application window.
+     */
+    private fun findAppRoot(app: App): AccessibilityNodeInfo? {
         val active = rootInActiveWindow
         if (active != null) {
-            if (active.packageName == INSTAGRAM_PACKAGE) return active
+            if (active.packageName == app.pkg) return active
             active.recycle()
         }
         for (window in windows) {
             if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             val r = window.root ?: continue
-            if (r.packageName == INSTAGRAM_PACKAGE) return r
+            if (r.packageName == app.pkg) return r
             r.recycle()
         }
         return null
@@ -262,11 +399,11 @@ class ReelBlockerService : AccessibilityService() {
     // --- Home feed scroll limit -------------------------------------------------
 
     /**
-     * Only TYPE_VIEW_SCROLLED matters here. It counts if the scrolled list is the
-     * Home feed (see [isHomeFeedList]) and is tall, so not the stories tray.
-     * Nothing in the feed's content is inspected.
+     * Only TYPE_VIEW_SCROLLED matters here. It counts if the scrolled list is
+     * the app's Home feed and is tall (so not a stories tray). Nothing in the
+     * feed's content is inspected.
      */
-    private fun onFeedEvent(event: AccessibilityEvent, root: AccessibilityNodeInfo) {
+    private fun onFeedEvent(state: AppState, event: AccessibilityEvent, root: AccessibilityNodeInfo) {
         if (event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED) return
         if (modal.isShowing) return
         if (System.currentTimeMillis() < feedPausedUntil) return
@@ -275,14 +412,24 @@ class ReelBlockerService : AccessibilityService() {
         val listBounds = Rect()
         val isHome: Boolean
         try {
-            isHome = isHomeFeedList(source)
+            isHome = when (state.app) {
+                App.INSTAGRAM -> isInstagramHomeFeedList(source)
+                // The feed list itself must be on screen (the other tabs' pages
+                // stay in the tree off-screen) and Home the selected tab, which
+                // keeps Marketplace, Reels etc. out.
+                App.FACEBOOK -> source.isVisibleToUser && state.facebookTab == "Home"
+            }
             source.getBoundsInScreen(listBounds)
         } finally {
             source.recycle()
         }
-        if (isHome != onHomeFeed) {
-            onHomeFeed = isHome
-            Log.d(FEED_TAG, if (isHome) "home feed detected (stage ${limiter.stage})" else "left home feed")
+        if (isHome != state.onHomeFeed) {
+            state.onHomeFeed = isHome
+            Log.d(
+                FEED_TAG,
+                "${state.app.name}: " +
+                    if (isHome) "home feed detected (stage ${state.limiter.stage})" else "left home feed"
+            )
         }
         if (!isHome) return
         val windowBounds = Rect().also { root.getBoundsInScreen(it) }
@@ -292,57 +439,58 @@ class ReelBlockerService : AccessibilityService() {
         val sample = FeedLimiter.ScrollSample(deltaY = deltaY, viewportPx = listBounds.height())
         Log.d(
             FEED_TAG,
-            "feed scroll dy=$deltaY scrollY=${event.scrollY} from=${event.fromIndex} " +
+            "${state.app.name}: feed scroll dy=$deltaY scrollY=${event.scrollY} from=${event.fromIndex} " +
                 "to=${event.toIndex} items=${event.itemCount} viewport=${listBounds.height()}"
         )
-        handleDecision(limiter.onHomeFeedScrolled(sample))
+        handleDecision(state, state.limiter.onHomeFeedScrolled(sample))
         ensureForegroundPoll()
     }
 
-    private fun handleDecision(decision: FeedLimiter.Decision) {
+    private fun handleDecision(state: AppState, decision: FeedLimiter.Decision) {
         when (decision) {
             is FeedLimiter.Decision.None -> Unit
             is FeedLimiter.Decision.Progress -> Log.d(
                 FEED_TAG,
-                "scrolled %.1f/%.1f screens (stage %d)".format(
-                    decision.screens, decision.allowance, limiter.stage
+                "%s: scrolled %.1f/%.1f screens (stage %d)".format(
+                    state.app.name, decision.screens, decision.allowance, state.limiter.stage
                 )
             )
-            is FeedLimiter.Decision.Show -> showModal(decision.modal)
+            is FeedLimiter.Decision.Show -> showModal(state, decision.modal)
         }
     }
 
-    private fun showModal(kind: FeedLimiter.Modal) {
-        Log.d(FEED_TAG, "modal shown: $kind (stage ${limiter.stage})")
+    private fun showModal(state: AppState, kind: FeedLimiter.Modal) {
+        Log.d(FEED_TAG, "${state.app.name}: modal shown: $kind (stage ${state.limiter.stage})")
+        modalOwner = state
         modal.show(kind) { onModalOk() }
         ensureForegroundPoll()
     }
 
     private fun onModalOk() {
-        val kind = limiter.onModalOk() ?: return
+        val state = modalOwner ?: return
+        val kind = state.limiter.onModalOk() ?: return
+        modalOwner = null
         modal.dismiss()
+        feedPausedUntil = System.currentTimeMillis() + AFTER_OK_GRACE_MS
         when (kind) {
             FeedLimiter.Modal.SOFT -> {
-                Log.d(FEED_TAG, "OK (soft): double-tapping Home, stage now ${limiter.stage}")
-                feedPausedUntil = System.currentTimeMillis() + AFTER_OK_GRACE_MS
+                Log.d(FEED_TAG, "${state.app.name}: OK (soft): double-tapping Home, stage now ${state.limiter.stage}")
                 // Posted, so the overlay is gone before the (slower) tree walk.
-                handler.post { tapHomeTab() }
-                handler.postDelayed({ tapHomeTab() }, HOME_DOUBLE_TAP_GAP_MS)
+                // Both apps treat a second tap on Home as scroll to top.
+                handler.post { tapHomeTab(state.app) }
+                handler.postDelayed({ tapHomeTab(state.app) }, HOME_DOUBLE_TAP_GAP_MS)
             }
             FeedLimiter.Modal.FINAL -> {
-                Log.d(FEED_TAG, "OK (final): going to Android home screen")
-                // Instagram keeps scrolling for a moment while it closes; without
-                // this pause that re-opened the final modal over the home screen.
-                feedPausedUntil = System.currentTimeMillis() + AFTER_OK_GRACE_MS
+                Log.d(FEED_TAG, "${state.app.name}: OK (final): going to Android home screen")
                 performGlobalAction(GLOBAL_ACTION_HOME)
             }
         }
     }
 
-    private fun tapHomeTab() {
-        val root = findInstagramRoot() ?: return
+    private fun tapHomeTab(app: App) {
+        val root = findAppRoot(app) ?: return
         try {
-            val home = findHomeTabNode(root) ?: return
+            val home = findHomeTabNode(app, root) ?: return
             home.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             home.recycle()
         } finally {
@@ -351,29 +499,29 @@ class ReelBlockerService : AccessibilityService() {
     }
 
     /**
-     * True if [list] (the source of a scroll event) is the Home feed: its parent
-     * is the Home ViewPager page, which must be visible to the user (Instagram
-     * keeps the other tabs' pages in the tree off-screen), and that page also
-     * holds the "Instagram Home Feed" top-bar logo. Instagram's bottom-nav tabs
-     * never report isSelected, so the tab bar can't be used for this.
+     * Instagram: true if [list] (the source of a scroll event) is the Home
+     * feed: its parent is the Home ViewPager page, which must be visible to the
+     * user (Instagram keeps the other tabs' pages in the tree off-screen), and
+     * that page also holds the "Instagram Home Feed" top-bar logo. Instagram's
+     * bottom-nav tabs never report isSelected, so the tab bar can't be used.
      */
-    private fun isHomeFeedList(list: AccessibilityNodeInfo): Boolean {
+    private fun isInstagramHomeFeedList(list: AccessibilityNodeInfo): Boolean {
         val page = list.parent ?: return false
         try {
             if (!page.isVisibleToUser) return false
-            return containsHomeFeedHeader(page, 0)
+            return containsInstagramHomeFeedHeader(page, 0)
         } finally {
             page.recycle()
         }
     }
 
-    private fun containsHomeFeedHeader(node: AccessibilityNodeInfo, depth: Int): Boolean {
+    private fun containsInstagramHomeFeedHeader(node: AccessibilityNodeInfo, depth: Int): Boolean {
         if (ReelMatcher.isHomeFeedHeader(node.contentDescription?.toString())) return true
         if (depth >= 2) return false
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             // Don't descend into the feed list itself; the header is a sibling.
-            val hit = !child.isScrollable && containsHomeFeedHeader(child, depth + 1)
+            val hit = !child.isScrollable && containsInstagramHomeFeedHeader(child, depth + 1)
             child.recycle()
             if (hit) return true
         }
@@ -381,66 +529,88 @@ class ReelBlockerService : AccessibilityService() {
     }
 
     /**
-     * While a modal is up or a scroll session is in progress, check once a second
-     * whether Instagram is still on screen; if not, reset the session and drop
-     * the modal. (The service only receives Instagram's own events, so it never
-     * sees the launcher come forward — polling the window list is the way to
-     * notice.)
+     * While a modal is up or a scroll session is in progress, check once a
+     * second whether that app is still on screen; if not, reset its session
+     * and drop the modal. (The service only receives these apps' own events,
+     * so it never sees the launcher come forward — polling the window list is
+     * the way to notice.)
      */
     private fun ensureForegroundPoll() {
         if (foregroundPollRunning) return
-        if (!modal.isShowing && !limiter.hasSession) return
+        if (!needsForegroundWatch()) return
         foregroundPollRunning = true
         handler.postDelayed(foregroundPoll, FOREGROUND_POLL_MS)
     }
 
+    private fun needsForegroundWatch(): Boolean =
+        modal.isShowing || states.values.any { it.limiter.hasSession }
+
     private val foregroundPoll = object : Runnable {
         override fun run() {
-            if (!modal.isShowing && !limiter.hasSession) {
+            if (!needsForegroundWatch()) {
                 foregroundPollRunning = false
                 return
             }
-            if (isInstagramOnScreen()) {
-                handler.postDelayed(this, FOREGROUND_POLL_MS)
+            val onScreen = appsOnScreen() ?: run {
+                handler.postDelayed(this, FOREGROUND_POLL_MS) // can't tell; don't reset spuriously
                 return
             }
-            foregroundPollRunning = false
-            val dropped = limiter.onInstagramLeft()
-            modal.dismiss()
-            Log.d(
-                FEED_TAG,
-                "Instagram left foreground — session reset" +
-                    (dropped?.let { ", dropped $it modal, stage now ${limiter.stage}" } ?: "")
-            )
+            for (state in states.values) {
+                val ownsModal = modalOwner === state
+                if (!ownsModal && !state.limiter.hasSession) continue
+                if (state.app in onScreen) continue
+                val dropped = state.limiter.onAppLeft()
+                if (ownsModal) {
+                    modalOwner = null
+                    modal.dismiss()
+                }
+                Log.d(
+                    FEED_TAG,
+                    "${state.app.name} left foreground — session reset" +
+                        (dropped?.let { ", dropped $it modal, stage now ${state.limiter.stage}" } ?: "")
+                )
+            }
+            if (needsForegroundWatch()) {
+                handler.postDelayed(this, FOREGROUND_POLL_MS)
+            } else {
+                foregroundPollRunning = false
+            }
         }
     }
 
-    private fun isInstagramOnScreen(): Boolean {
+    /** Which handled apps have an application window on screen, or null if the window list is unavailable. */
+    private fun appsOnScreen(): Set<App>? {
         val list = windows
-        if (list.isEmpty()) return true // can't tell; don't reset spuriously
+        if (list.isEmpty()) return null
+        val found = HashSet<App>()
         for (window in list) {
             if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             val r = window.root ?: continue
-            val isIg = r.packageName == INSTAGRAM_PACKAGE
+            App.of(r.packageName)?.let { found.add(it) }
             r.recycle()
-            if (isIg) return true
         }
-        return false
+        return found
     }
 
     private fun applyDebugIntent(intent: Intent) {
-        when (intent.action) {
-            ACTION_DEBUG_RESET -> limiter.debugSetStage(0)
-            ACTION_DEBUG_SET_STAGE -> limiter.debugSetStage(intent.getIntExtra("stage", 0))
-            ACTION_DEBUG_ROLL_DATE -> limiter.debugRollDate()
-            ACTION_DEBUG_DUMP -> {
-                dumpEnabled = intent.getBooleanExtra("on", true)
-                Log.d(FEED_TAG, "debug: tree dump ${if (dumpEnabled) "on" else "off"}")
-                return
-            }
-            else -> return
+        if (intent.action == ACTION_DEBUG_DUMP) {
+            dumpEnabled = intent.getBooleanExtra("on", true)
+            Log.d(FEED_TAG, "debug: tree dump ${if (dumpEnabled) "on" else "off"}")
+            return
         }
-        Log.d(FEED_TAG, "debug: ${intent.action} -> stage ${limiter.stage}")
+        val only = intent.getStringExtra("app")?.let { name ->
+            App.values().firstOrNull { it.name.equals(name, ignoreCase = true) }
+        }
+        for (state in states.values) {
+            if (only != null && state.app != only) continue
+            when (intent.action) {
+                ACTION_DEBUG_RESET -> state.limiter.debugSetStage(0)
+                ACTION_DEBUG_SET_STAGE -> state.limiter.debugSetStage(intent.getIntExtra("stage", 0))
+                ACTION_DEBUG_ROLL_DATE -> state.limiter.debugRollDate()
+                else -> return
+            }
+            Log.d(FEED_TAG, "debug: ${intent.action} -> ${state.app.name} stage ${state.limiter.stage}")
+        }
     }
 
     /** Logs every node's class name, view ID, and content description/text. */
@@ -466,62 +636,13 @@ class ReelBlockerService : AccessibilityService() {
         }
     }
 
-    private fun windowHeight(root: AccessibilityNodeInfo): Int =
-        Rect().also { root.getBoundsInScreen(it) }.height()
-
     /**
-     * Collects the a11y labels of every immersive Reels player node that is
-     * visible to the user and fills enough of the screen to count as being
-     * watched ([ReelAllowance.fillsEnoughOfScreen]). Mid-swipe, both reels pass
-     * that bar around the halfway point; a small nudge that shows the next
-     * reel's edge doesn't (that bounced you out in on-device testing).
+     * Prefer tapping the Home tab (keeps the app open) when the bottom nav is
+     * on screen, e.g. on the Reels tab. Otherwise (a reel opened full screen,
+     * e.g. from DMs) use system Back, which returns to where it came from.
      */
-    private fun collectReelPlayerKeys(
-        node: AccessibilityNodeInfo,
-        out: MutableSet<String>,
-        windowHeightPx: Int,
-        depth: Int = 0,
-    ) {
-        if (depth > 50) return // guard against pathologically deep trees
-
-        node.contentDescription?.toString()?.let { desc ->
-            if (desc.contains("reel", ignoreCase = true)) {
-                Log.d(
-                    DUMP_TAG,
-                    "NEAR-MISS candidate desc=\"$desc\" matches=${ReelMatcher.isReelPlayerDescription(desc)} " +
-                        "visible=${node.isVisibleToUser}"
-                )
-            }
-            // Instagram keeps the Reels player's fragment/ViewPager page alive in the
-            // accessibility tree even after switching back to Home (it's just off-screen),
-            // so without the visibility check we'd detect it forever and loop back to
-            // Home on every cycle instead of just once.
-            if (ReelMatcher.isReelPlayerDescription(desc) && node.isVisibleToUser) {
-                val r = Rect().also { node.getBoundsInScreen(it) }
-                if (ReelAllowance.fillsEnoughOfScreen(r.height(), windowHeightPx)) out.add(desc)
-            }
-        }
-
-        // Kept as a harmless fallback in case a future Instagram build
-        // re-exposes resource IDs to the accessibility tree.
-        node.viewIdResourceName?.let { id ->
-            if (ReelMatcher.isReelViewId(id) && node.isVisibleToUser) out.add("id:$id")
-        }
-
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            collectReelPlayerKeys(child, out, windowHeightPx, depth + 1)
-            child.recycle()
-        }
-    }
-
-    /**
-     * Prefer tapping the Home tab (keeps Instagram open) when the bottom nav is
-     * on screen, e.g. on the Reels tab. Otherwise (a reel opened full screen
-     * from DMs) use system Back, which returns to the chat it came from.
-     */
-    private fun goHomeOrBack(root: AccessibilityNodeInfo) {
-        val homeNode = findHomeTabNode(root)
+    private fun goHomeOrBack(state: AppState, root: AccessibilityNodeInfo) {
+        val homeNode = findHomeTabNode(state.app, root)
         if (homeNode != null && homeNode.isVisibleToUser) {
             homeNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             homeNode.recycle()
@@ -530,17 +651,17 @@ class ReelBlockerService : AccessibilityService() {
         homeNode?.recycle()
         // Back is only safe while the player is really still up: if it has
         // already closed (or you pressed Back yourself at the same moment), a
-        // second Back from Instagram's Home feed exits the app. That happened
-        // in on-device testing, so re-check on a fresh tree first.
+        // second Back from the Home feed exits the app. That happened in
+        // on-device testing, so re-check on a fresh tree first.
         handler.postDelayed({
-            val fresh = findInstagramRoot() ?: return@postDelayed
+            val fresh = findAppRoot(state.app) ?: return@postDelayed
             try {
-                val keys = HashSet<String>()
-                collectReelPlayerKeys(fresh, keys, windowHeight(fresh))
-                if (keys.isNotEmpty()) {
+                val result = ScanResult()
+                scanTree(state.app, fresh, result, windowHeight(fresh))
+                if (result.playerKeys.isNotEmpty()) {
                     performGlobalAction(GLOBAL_ACTION_BACK)
                 } else {
-                    Log.d(TAG, "Player already gone — skipping Back")
+                    Log.d(TAG, "${state.app.name}: player already gone — skipping Back")
                 }
             } finally {
                 fresh.recycle()
@@ -548,24 +669,21 @@ class ReelBlockerService : AccessibilityService() {
         }, BACK_RECHECK_MS)
     }
 
-    private fun findHomeTabNode(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
+    private fun findHomeTabNode(app: App, node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
         if (depth > 50) return null
 
         val desc = node.contentDescription?.toString()
-        val viewId = node.viewIdResourceName
-
-        if (ReelMatcher.isHomeTabNode(desc, viewId) && node.isClickable) {
-            return AccessibilityNodeInfo.obtain(node)
+        val isHome = when (app) {
+            App.INSTAGRAM -> ReelMatcher.isHomeTabNode(desc, node.viewIdResourceName)
+            App.FACEBOOK -> ReelMatcher.isFacebookHomeTab(desc)
         }
+        if (isHome && node.isClickable) return AccessibilityNodeInfo.obtain(node)
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = findHomeTabNode(child, depth + 1)
-            if (found != null) {
-                child.recycle()
-                return found
-            }
+            val found = findHomeTabNode(app, child, depth + 1)
             child.recycle()
+            if (found != null) return found
         }
         return null
     }
@@ -574,24 +692,28 @@ class ReelBlockerService : AccessibilityService() {
 
     override fun onCreate() {
         super.onCreate()
-        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val store = object : FeedLimiter.Store {
-            override var stage: Int
-                get() = prefs.getInt(PREF_STAGE, 0)
-                set(value) { prefs.edit().putInt(PREF_STAGE, value).apply() }
-            override var date: String?
-                get() = prefs.getString(PREF_DATE, null)
-                set(value) { prefs.edit().putString(PREF_DATE, value).apply() }
+        states = App.values().associateWith { app ->
+            val prefs = getSharedPreferences(app.prefsName, Context.MODE_PRIVATE)
+            val store = object : FeedLimiter.Store {
+                override var stage: Int
+                    get() = prefs.getInt(PREF_STAGE, 0)
+                    set(value) { prefs.edit().putInt(PREF_STAGE, value).apply() }
+                override var date: String?
+                    get() = prefs.getString(PREF_DATE, null)
+                    set(value) { prefs.edit().putString(PREF_DATE, value).apply() }
+            }
+            AppState(app, FeedLimiter(store) { LocalDate.now().toString() })
         }
-        limiter = FeedLimiter(store) { LocalDate.now().toString() }
         modal = FeedModalOverlay(this)
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.d(TAG, "Reel Blocker service connected")
-        limiter.ensureToday()
-        Log.d(FEED_TAG, "feed limit stage ${limiter.stage}")
+        for (state in states.values) {
+            state.limiter.ensureToday()
+            Log.d(FEED_TAG, "${state.app.name}: feed limit stage ${state.limiter.stage}")
+        }
         registerDebugReceiver()
     }
 

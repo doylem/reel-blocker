@@ -51,4 +51,39 @@ object ReelMatcher {
      */
     fun isHomeFeedHeader(description: String?): Boolean =
         description != null && description.equals("Instagram Home Feed", ignoreCase = true)
+
+    // --- Facebook (com.facebook.katana) --------------------------------------
+    // Captured with `uiautomator dump` on a device, Dec 2026, Facebook
+    // 591.0.0.12.56. Unlike Instagram, Facebook's bottom tabs do report
+    // isSelected.
+
+    private val FB_TAB_REGEX = Regex("^(.+?), tab \\d+ of \\d+")
+    private val FB_REEL_AUTHOR_REGEX = Regex("^View (.+)'s reels$")
+
+    /**
+     * Name of a Facebook bottom-nav tab from its label, e.g. "Home" from
+     * "Home, tab 1 of 6" or "Marketplace" from "Marketplace, tab 4 of 6, 1 new".
+     */
+    fun facebookTabName(description: String?): String? =
+        description?.let { FB_TAB_REGEX.find(it)?.groupValues?.get(1) }
+
+    fun isFacebookHomeTab(description: String?): Boolean = facebookTabName(description) == "Home"
+
+    /**
+     * The video node in Facebook's Reels player is a Button labelled just
+     * "Reel", the same for every reel. Inline videos in the Home feed use the
+     * same label, so the service only counts it when Home isn't the selected tab.
+     */
+    fun isFacebookReelVideo(description: String?): Boolean = description == "Reel"
+
+    /** "View Capital Dance's reels" -> "Capital Dance" (the reel's author button). */
+    fun facebookReelAuthor(description: String?): String? =
+        description?.let { FB_REEL_AUTHOR_REGEX.find(it)?.groupValues?.get(1) }
+
+    /**
+     * Per-reel key for a Facebook reel, from the item's caption (the label on
+     * the "Reel" node's parent) and author. Either may be missing.
+     */
+    fun facebookReelKey(caption: String?, author: String?): String =
+        "fb:${caption.orEmpty()}|${author.orEmpty()}"
 }

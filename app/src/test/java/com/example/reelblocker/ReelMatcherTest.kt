@@ -1,6 +1,9 @@
 package com.example.reelblocker
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -83,5 +86,54 @@ class ReelMatcherTest {
         assertFalse(ReelMatcher.isHomeFeedHeader("Notifications"))
         assertFalse(ReelMatcher.isHomeFeedHeader("Home"))
         assertFalse(ReelMatcher.isHomeFeedHeader(null))
+    }
+
+    // --- Facebook, labels captured from a device ---
+
+    @Test
+    fun `reads facebook tab names`() {
+        assertEquals("Home", ReelMatcher.facebookTabName("Home, tab 1 of 6"))
+        assertEquals("Reels", ReelMatcher.facebookTabName("Reels, tab 2 of 6"))
+        assertEquals("Marketplace", ReelMatcher.facebookTabName("Marketplace, tab 4 of 6, 1 new"))
+        assertEquals("Notifications", ReelMatcher.facebookTabName("Notifications, tab 5 of 6, 10 or more new"))
+        assertNull(ReelMatcher.facebookTabName("Home"))
+        assertNull(ReelMatcher.facebookTabName(null))
+    }
+
+    @Test
+    fun `recognizes only the facebook home tab as home`() {
+        assertTrue(ReelMatcher.isFacebookHomeTab("Home, tab 1 of 6"))
+        assertFalse(ReelMatcher.isFacebookHomeTab("Reels, tab 2 of 6"))
+        // Instagram's Home tab is a different label and stays Instagram-only.
+        assertFalse(ReelMatcher.isFacebookHomeTab("Home"))
+        assertFalse(ReelMatcher.isHomeTabNode("Home, tab 1 of 6", null))
+    }
+
+    @Test
+    fun `recognizes the facebook reel video node`() {
+        assertTrue(ReelMatcher.isFacebookReelVideo("Reel"))
+        assertFalse(ReelMatcher.isFacebookReelVideo("Reels"))
+        assertFalse(ReelMatcher.isFacebookReelVideo("View reel by CrimsonX"))
+        assertFalse(ReelMatcher.isFacebookReelVideo(null))
+    }
+
+    @Test
+    fun `reads the facebook reel author`() {
+        assertEquals("Capital Dance", ReelMatcher.facebookReelAuthor("View Capital Dance's reels"))
+        assertEquals("Modern Warfare - DS", ReelMatcher.facebookReelAuthor("View Modern Warfare - DS's reels"))
+        assertNull(ReelMatcher.facebookReelAuthor("Follow Modern Warfare - DS"))
+    }
+
+    @Test
+    fun `facebook reel keys differ between reels`() {
+        val a = ReelMatcher.facebookReelKey("Bro really thought he was just playing arcade games", "Modern Warfare - DS")
+        val b = ReelMatcher.facebookReelKey("Been chasing dreams @johnsummit", "Capital Dance")
+        assertNotEquals(a, b)
+        assertEquals(a, ReelMatcher.facebookReelKey("Bro really thought he was just playing arcade games", "Modern Warfare - DS"))
+    }
+
+    @Test
+    fun `instagram player matcher ignores facebook labels`() {
+        assertFalse(ReelMatcher.isReelPlayerDescription("Reel"))
     }
 }

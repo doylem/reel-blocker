@@ -144,7 +144,7 @@ class FeedLimiterTest {
     fun `leaving instagram resets the session but not the stage`() {
         limiter.debugSetStage(1)
         scrollDown(1.5)
-        assertNull(limiter.onInstagramLeft())
+        assertNull(limiter.onAppLeft())
         assertFalse(limiter.hasSession)
         assertEquals(1, limiter.stage)
         assertEquals(1.5, scrollDown(1.5).screens(), 1e-9)
@@ -153,13 +153,13 @@ class FeedLimiterTest {
     @Test
     fun `leaving with a modal up treats it as acknowledged`() {
         scrollDown(3.0)
-        assertEquals(Modal.SOFT, limiter.onInstagramLeft())
+        assertEquals(Modal.SOFT, limiter.onAppLeft())
         assertNull(limiter.modalShowing)
         assertEquals(1, limiter.stage)
 
         limiter.debugSetStage(3)
         pixels(300)
-        assertEquals(Modal.FINAL, limiter.onInstagramLeft())
+        assertEquals(Modal.FINAL, limiter.onAppLeft())
         assertEquals(3, limiter.stage)
     }
 
