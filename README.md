@@ -11,8 +11,9 @@
 
 </div>
 
-Works on **Instagram** and **Facebook**. Feed, Stories, DMs, Marketplace and
-posting all work exactly as normal. You can watch one reel (say, one a friend
+Works on **Instagram**, **Facebook** and **YouTube Shorts**. Feed, Stories,
+DMs, Marketplace, posting and normal YouTube videos all work exactly as
+normal. You can watch one reel (say, one a friend
 sent you), but the moment you swipe on to a second, you're bounced out: back
 to wherever you opened it from (a chat, the feed), or to your Home tab. No
 subscription, no account, no ads, no analytics, and no network permission —
@@ -48,7 +49,8 @@ below instead.
 
 The Home feed never ends. The app gives you a daily scroll allowance,
 measured in screen lengths, that shrinks each time you use it up. Instagram
-and Facebook each have their own allowance:
+and Facebook each have their own allowance (YouTube's feed isn't limited,
+only Shorts):
 
 | Stage | Home feed scroll allowed | When exceeded |
 |-------|-------------------------|---------------|

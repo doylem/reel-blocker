@@ -2,18 +2,20 @@
 
 ## What this is
 
-A tiny Android app that blocks Instagram and Facebook Reels while leaving
-feed/DMs/Marketplace usable. It's an `AccessibilityService`, scoped to
-`com.instagram.android` and `com.facebook.katana` only, that watches those
-apps' on-screen accessibility trees. In the immersive Reels player it allows
+A tiny Android app that blocks Instagram Reels, Facebook Reels and YouTube
+Shorts while leaving feeds, DMs, Marketplace and normal YouTube videos
+usable. It's an `AccessibilityService`, scoped to `com.instagram.android`,
+`com.facebook.katana` and `com.google.android.youtube` only, that watches
+those apps' on-screen accessibility trees. In the immersive Reels player it allows
 **one reel** (e.g. one a friend sent), and the moment you move on to a
 second it bounces you out: it taps the app's Home tab if the bottom nav is
 on screen, otherwise it uses system Back (which returns a reel opened from
-DMs or the feed to where it came from). It also limits Home feed scrolling,
-with a separate daily budget per app (see below).
+DMs or the feed to where it came from). On Instagram and Facebook it also
+limits Home feed scrolling, with a separate daily budget per app (see
+below). YouTube's feed isn't limited (`App.limitsFeed = false`).
 
 Per-app logic lives in `ReelBlockerService` behind the `App` enum
-(`INSTAGRAM`, `FACEBOOK`), each with its own `AppState` (its own
+(`INSTAGRAM`, `FACEBOOK`, `YOUTUBE`), each with its own `AppState` (its own
 `FeedLimiter` and `ReelAllowance`). The pure classes are shared.
 
 It's built to require zero local Android tooling: all builds run on GitHub
@@ -82,8 +84,10 @@ real. Any future detection logic must preserve this visibility gate.
   service is currently enabled) + a button that opens Accessibility settings
   directly.
 - `app/src/main/res/xml/accessibility_service_config.xml` — service config;
-  `android:packageNames="com.instagram.android,com.facebook.katana"`
-  (comma-separated) is what scopes the service to those two apps. `android:canRetrieveWindowContent="true"` is required
+  `android:packageNames` (comma-separated: Instagram, Facebook, YouTube) is
+  what scopes the service to those apps. `flagReportViewIds` is needed for
+  YouTube's resource IDs (without it the service sees none, even though
+  `uiautomator dump` does). `android:canRetrieveWindowContent="true"` is required
   for tree inspection.
 - `app/src/test/.../ReelMatcherTest.kt` / `FeedLimiterTest.kt` /
   `ReelAllowanceTest.kt` — JUnit unit tests for the three pure classes.
@@ -196,6 +200,29 @@ Instagram:
 - The pager is 1955 of 2340 px (83.5%), so it passes `isReelPager`'s 80%.
 - Reels shared in Messenger open in the Messenger app
   (`com.facebook.orca`), which isn't covered.
+
+### YouTube
+
+Captured on device, Dec 2026, YouTube 21.50.522. Only Shorts are limited;
+normal videos and the Home feed aren't.
+
+- **YouTube exposes resource IDs**, unlike the other two. Each Short is a
+  `reel_player_page_container` page in the `reel_recycler` pager
+  (`ReelMatcher.isYouTubeShortPage`), 1978 of 2340 px. The service only sees
+  IDs because of `flagReportViewIds`. Instagram's old view-ID fallback was
+  removed when that flag went in, so Instagram's behaviour didn't change.
+- **One fixed key (`yt:short`)**, which only means "the Shorts player is up".
+  The page's channel and title labels load a moment after the page, so
+  label keys made one Short look like two, and opening the Shorts tab
+  bounced you at once. Moving on to another Short is caught by the pager
+  check instead (`ReelAllowance.onPlayerScrolled`): YouTube reports
+  `scrollDeltaY`, and passing half a page bounces. This also covers two
+  Shorts in a row from the same channel.
+- Like Facebook, **YouTube's pager snaps to the next Short on a short drag**
+  (a ~400 px drag was followed by a 1190 px snap on device), so a nudge is a
+  second Short.
+- Tabs report `isSelected` (`Home`, `Shorts`, `Create`, `You`). The bounce
+  taps the `Home` tab, or uses Back if the tab bar isn't on screen.
 
 ## Build / CI / release pipeline
 
